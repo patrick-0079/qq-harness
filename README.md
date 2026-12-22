@@ -125,3 +125,7 @@ SnowLuma 现在可以作为独立插件管理，在「SnowLuma」页面配置；
 已提供四个独立 Cordis 插件，让 Agent 操作当前会话绑定的 Docker/Podman 容器，包括命令执行、文本文件读写与搜索、后台任务查询和取消，管理页面由前端插件提供。普通 demo 默认不操作容器；使用 `node dist/server/main.mjs --demo --containers` 可在 mock QQ/模型配置中启用，再在「容器」页面保存设置并创建会话绑定。Podman 已实测，Docker 尚只有 mock 验证。详见 [容器使用与验收](doc/containers.md)。
 
 最新会话管理与主题说明见 [管理控制台](doc/management-console.md)，三层记忆及升级回滚见 [记忆系统](doc/memory-system.md) 与 [升级操作](doc/management-upgrade.md)。
+
+## 许可证
+
+QQ Harness 的原创代码和文档采用 [MITNC-1.0](LICENSE)。[兼容层](packages/extension-compat/vendor/)和[旧版核心](packages/legacy-core/vendor/)中的 Kondius 代码沿用[原 MIT 许可证](packages/extension-compat/vendor/LICENSE)。其他第三方代码沿用各自的许可证。
