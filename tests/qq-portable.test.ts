@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { spawn } from 'node:child_process';
+import { ChildProcess, spawn } from 'node:child_process';
 import { afterEach, expect, test, vi } from 'vitest';
 import { createApplication } from '../apps/server/src/app.js';
 import { qqPortableService } from '@qq-harness/qq-portable';
@@ -198,11 +198,23 @@ test('准备仅复制程序并验证哈希，跳过账号数据/旧版本，拒�
   expect(() => verifyPortable(target)).toThrow('校验失败');
 });
 
+// 在启动观察期内按顺序送达 spawn 和 exit，避免把系统启动 Node 的时间计入测试。
+// 正常启动、互斥、停止和缺失可执行文件仍使用真实子进程。
+function immediatelyExitingLauncher() {
+  const child = new ChildProcess();
+  queueMicrotask(() => {
+    child.emit('spawn');
+    queueMicrotask(() => {
+      Object.assign(child, { exitCode: 23 });
+      child.emit('exit', 23, null);
+    });
+  });
+  return child;
+}
+
 test('假启动器立即退出时启动 API 报错，不误报已运行且释放目录锁', async () => {
   const f = await boot(true, 800);
-  vi.mocked(f.driver.launch).mockImplementationOnce(() =>
-    spawn(process.execPath, ['-e', 'process.exit(23)'], { windowsHide: true, stdio: 'ignore' }),
-  );
+  vi.mocked(f.driver.launch).mockImplementationOnce(immediatelyExitingLauncher);
   const response = await f.app.app.request('http://127.0.0.1/api/qq-portable/launch', { method: 'POST' });
   expect(response.status).toBe(409);
   expect((await f.runtime.status()).phase).toBe('failed');
@@ -213,8 +225,7 @@ test('假启动器立即退出时启动 API 报错，不误报已运行且释放
 
 test('QQ 自动启动短命进程达到上限后停止，插件重载保留预算，手动启动可恢复', async () => {
   const f = await boot(true, 800);
-  vi.mocked(f.driver.launch).mockImplementation(() =>
-    spawn(process.execPath, ['-e', 'process.exit(23)'], { windowsHide: true, stdio: 'ignore' }));
+  vi.mocked(f.driver.launch).mockImplementation(immediatelyExitingLauncher);
   f.runtime.configure({ autoStart: true, autoRestart: true, maxConsecutiveFailures: 2, retryDelayMs: 1000 });
   await vi.waitFor(async () => expect((await f.runtime.status()).recovery?.exhausted).toBe(true), { timeout: 6000 });
   expect(f.driver.launch).toHaveBeenCalledTimes(2);
