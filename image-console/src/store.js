@@ -11,15 +11,9 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-
-export const activeStatuses = [
-  "preparing",
-  "submitting",
-  "running",
-  "attention",
-  "unknown",
-];
-export const terminalStatuses = ["succeeded", "failed", "cancelled"];
+import { activeStatuses } from "./task-state.js";
+import { TaskQueries } from "./task-queries.js";
+export { activeStatuses, terminalStatuses } from "./task-state.js";
 
 // Keep the scheduler's partial index and its query on the same predicate.
 // Completed tasks may contain large media payloads and need no further polling.
@@ -158,6 +152,15 @@ export class Store {
       CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL,
         time INTEGER NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS events_task ON events(task_id, id);`);
+    this.queries = new TaskQueries(this.db);
+    // Preparing the upsert recompiles all expression indexes. Reuse it across
+    // progress writes and batch imports on the same connection.
+    this.upsertTask = this.db.prepare(
+      `INSERT INTO tasks (id, status, created_at, updated_at, data) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET status=excluded.status, updated_at=excluded.updated_at,
+       data=excluded.data`,
+    );
+    this.selectTask = this.db.prepare("SELECT data FROM tasks WHERE id = ?");
     if (!this.getMeta("settings")) this.setMeta("settings", initialSettings);
   }
   getMeta(key) {
@@ -185,22 +188,11 @@ export class Store {
     }
   }
   getTask(id) {
-    const row = this.db.prepare("SELECT data FROM tasks WHERE id = ?").get(id);
+    const row = this.selectTask.get(id);
     return row ? JSON.parse(row.data) : null;
   }
   saveTask(task) {
-    this.db
-      .prepare(
-        `INSERT INTO tasks VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET
-      status=excluded.status, updated_at=excluded.updated_at, data=excluded.data`,
-      )
-      .run(
-        task.id,
-        task.status,
-        task.createdAt,
-        task.updatedAt,
-        JSON.stringify(task),
-      );
+    this.upsertTask.run(task.id, task.status, task.createdAt, task.updatedAt, JSON.stringify(task));
   }
   findRequest(clientId, instanceId, requestId) {
     // Match the unique tasks_client_request index, including archived requests.
@@ -255,8 +247,7 @@ export class Store {
         delete settings.mode;
         this.setMeta("settings", settings);
       }
-      for (const task of this.tasks(undefined, { includeArchived: true })) {
-        if (!Object.hasOwn(task, "mode")) continue;
+      for (const task of this.queries.legacyTasks()) {
         if (task.mode === "mock") {
           task.archived = true;
           task.legacySimulation = true;

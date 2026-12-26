@@ -3,7 +3,7 @@ import path from "node:path";
 import { createHash, randomUUID, randomInt } from "node:crypto";
 import sharp from "sharp";
 import { AppError } from "./config.js";
-import { activeStatuses } from "./store.js";
+import { activeStatuses, waitingStatuses, matchesOrigin } from "./task-state.js";
 import { imageModels, imageModelInfo } from "./image-catalog.js";
 import { modelRequest, modelStatusPath } from "./image-models.js";
 import { defaultImagePromptInjection } from "./image-defaults.js";
@@ -20,8 +20,6 @@ export const defaultPolicy = {
 const referenceDirection = ({ width, height }) =>
   width === height ? "square" : width > height ? "landscape" : "portrait";
 const hash = (value) => createHash("sha256").update(value).digest("hex");
-const waiting = (t) => ["queued", "preparing"].includes(t.status);
-const occupied = (t) => activeStatuses.includes(t.status);
 const object = (v) => v && typeof v === "object" && !Array.isArray(v);
 const text = (v, max, label, empty = false) => {
   if (typeof v !== "string" || v.length > max || (!empty && !v.trim()))
@@ -140,11 +138,7 @@ export class GenerationService {
     return this.settings();
   }
   own(task, clientId, instanceId, scope) {
-    return (
-      task.origin != null && task.origin.clientId === clientId &&
-      task.origin.instanceId === instanceId &&
-      (scope == null || task.origin.scope === scope)
-    );
+    return matchesOrigin(task.origin, clientId, instanceId, scope);
   }
   require(id, clientId, instanceId, scope) {
     const task = this.manager.require(id);
@@ -152,45 +146,40 @@ export class GenerationService {
       throw new AppError("当前范围没有该生图任务", 404);
     return task;
   }
-  budget(limit, history = this.store.tasks(undefined, { includeArchived: true })) {
-    const { key, label, windowMinutes, maxImages } = limit,
-      now = this.manager.clock();
-    const items = history.filter(
-      (t) =>
-        t.integration?.charged &&
-        t.integration.limits?.some((l) => l.key === key) &&
-        (waiting(t) ||
-          (occupied(t) && !t.integration.submittedAt) ||
-          (t.integration.submittedAt ?? t.createdAt) > now - windowMinutes * 60000),
-    );
-    const expirations = items
-      .filter((t) => !waiting(t) && t.integration.submittedAt)
-      .map((t) => t.integration.submittedAt + windowMinutes * 60000)
-      .sort((a, b) => a - b);
-    return {
-      key,
-      label,
-      configured: true,
-      windowMinutes,
-      maxImages,
-      used: items.length,
-      pending: items.filter((t) => waiting(t) || occupied(t)).length,
-      remaining: Math.max(0, maxImages - items.length),
-      retryAt:
-        items.length >= maxImages
-          ? (expirations[Math.max(0, items.length - maxImages)] ?? null)
-          : null,
-    };
+  budget(limit) {
+    return this.budgets([limit])[0];
+  }
+  budgets(limits) {
+    if (!limits.length) return [];
+    const now = this.manager.clock();
+    const oldest = now - Math.max(...limits.map(q => q.windowMinutes)) * 60000;
+    const charges = this.store.queries.chargesSince(oldest);
+    return limits.map(({ key, label, windowMinutes, maxImages }) => {
+      const windowMs = windowMinutes * 60000;
+      const expirations = [];
+      let used = 0, pending = 0;
+      for (const charge of charges) {
+        if (charge.chargedAt <= now - windowMs || !charge.limits.some(l => l.key === key)) continue;
+        used++;
+        const waiting = waitingStatuses.includes(charge.status);
+        if (waiting || activeStatuses.includes(charge.status)) pending++;
+        if (!waiting && charge.submittedAt) expirations.push(charge.submittedAt + windowMs);
+      }
+      if (used >= maxImages) expirations.sort((a, b) => a - b);
+      return {
+        key, label, configured: true, windowMinutes, maxImages, used, pending,
+        remaining: Math.max(0, maxImages - used),
+        retryAt: used >= maxImages ? (expirations[used - maxImages] ?? null) : null,
+      };
+    });
   }
   admit(task) {
     const limits = task.integration?.limits;
     if (!limits?.length) return;
-    const history = this.store.tasks(undefined, { includeArchived: true });
-    for (const q of limits) {
-      const b = this.budget(q, history);
+    for (const b of this.budgets(limits)) {
       if (!b.remaining)
         throw new AppError(
-          q.label +
+          b.label +
             "生图额度不足" +
             (b.retryAt
               ? "，恢复时间：" + new Date(b.retryAt).toISOString()
@@ -548,9 +537,8 @@ export class GenerationService {
     const current = this.store.getTask(task.id) ?? task;
     const limits = current.integration?.limits;
     if (!limits?.length) return;
-    const history = this.store.tasks(undefined, { includeArchived: true });
-    for (const q of limits)
-      if (this.budget(q, history).used > q.maxImages) {
+    for (const q of this.budgets(limits))
+      if (q.used > q.maxImages) {
         const error = new AppError("生图额度已调整，本任务不再提交");
         error.definite = true;
         throw error;
@@ -718,17 +706,15 @@ export class GenerationService {
         .map(({ url, size, sha256 }) => ({ url, size, sha256 })),
       queuePosition:
         task.status === "queued"
-          ? positions?.get(task.id) ?? (this.store.tasks(["queued"]).findIndex((t) => t.id === task.id) + 1)
+          ? positions?.get(task.id) ?? this.store.queries.position(task.id)
           : undefined,
     };
   }
   status({ clientId, instanceId, scope, limits = [] }) {
     // Quotas include archived charges, but queue positions use only visible tasks.
-    const history = this.store.tasks(undefined, { includeArchived: true }),
-      all = history.filter((t) => !t.archived),
-      queued = all.filter((t) => t.status === "queued").reverse(),
-      positions = new Map(queued.map((t, i) => [t.id, i + 1])),
-      items = all.filter((t) => this.own(t, clientId, instanceId, scope)),
+    const budgets = this.budgets(normalizeLimits(limits)),
+      { positions, active, scopeActive, scopeQueued } = this.store.queries.queue(clientId, instanceId, scope),
+      items = this.store.queries.recent(clientId, instanceId, scope),
       s = this.manager.settings();
     const reason =
       !(s.accessKey && s.secretKey) && !s.openaiApiKey
@@ -738,15 +724,15 @@ export class GenerationService {
       backend: this.backend,
       available: !reason,
       reason,
-      limits: normalizeLimits(limits).map((q) => this.budget(q, history)),
+      limits: budgets,
       queue: {
         concurrency: s.maxConcurrency,
-        active: all.filter(occupied).length,
-        queued: queued.length,
-        scopeActive: items.filter(occupied).length,
-        scopeQueued: items.filter((t) => t.status === "queued").length,
+        active,
+        queued: positions.size,
+        scopeActive,
+        scopeQueued,
       },
-      tasks: items.slice(0, 50).map((t) => this.dto(t, positions)),
+      tasks: items.map((t) => this.dto(t, positions)),
     };
   }
 }

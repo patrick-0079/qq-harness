@@ -101,7 +101,7 @@ export class TaskManager extends EventEmitter {
     }
     if (Object.keys(migrated).length) this.credentialStore.save(migrated);
     store.setMeta("settings", settings);
-    for (const task of store.tasks()) {
+    for (const task of store.queries.interruptedTasks()) {
       const patch = {};
       if (
         task.status === "succeeded" &&
@@ -344,11 +344,7 @@ export class TaskManager extends EventEmitter {
         !/^[\w-]{1,160}$/.test(body.remoteId)
       )
         throw new AppError("UUID 格式不正确");
-      if (
-        this.store
-          .tasks()
-          .some((t) => t.id !== id && t.remoteId === body.remoteId)
-      )
+      if (this.store.queries.hasOtherRemoteId(id, body.remoteId))
         throw new AppError("此 UUID 已绑定其他任务", 409);
       return this.update(
         task,
@@ -391,60 +387,18 @@ export class TaskManager extends EventEmitter {
   }
   snapshot({ status = "", q = "", tag = "", offset = 0, limit = 30 } = {}) {
     const settings = this.settings();
-    const all = this.store.tasks();
-    const counts = Object.fromEntries(
-      ["queued", ...activeStatuses, ...terminalStatuses].map((s) => [s, 0]),
-    );
-    for (const t of all) counts[t.status] = (counts[t.status] || 0) + 1;
-    const completed = all.filter((t) => t.status === "succeeded");
-    const queued = all.filter((task) => task.status === "queued").reverse();
-    const positions = new Map(queued.map((t, i) => [t.id, i + 1]));
-    const search = String(q).toLowerCase().slice(0, 200);
-    const filtered = all.filter(
-      (t) =>
-        (!tag || taskTags(t).includes(tag)) &&
-        (!status ||
-          t.status === status ||
-          (status === "active" && activeStatuses.includes(t.status))) &&
-        (!search ||
-          [
-            t.title,
-            t.id,
-            t.remoteId,
-            ...taskTags(t),
-            JSON.stringify(t.input?.body ?? {}),
-          ].some((v) => v?.toLowerCase().includes(search))),
-    );
+    const now = this.clock();
+    const { positions, blockedQueued } = this.store.queries.queue();
+    const stats = this.store.queries.stats(now);
+    const { total, tasks } = this.store.queries.page({ status, q, tag, offset, limit }, stats);
     return {
-      now: this.clock(),
+      now,
       settings: this.publicSettings(),
-      stats: {
-        counts,
-        total: all.length,
-        active: activeStatuses.reduce((n, s) => n + counts[s], 0),
-        blockedQueued: queued.filter((t) =>
-          t.lastError?.startsWith("提交需要恢复"),
-        ).length,
-        averageRunMs: completed.length
-          ? Math.round(
-              completed.reduce(
-                (n, t) => n + taskTiming(t, this.clock()).runMs,
-                0,
-              ) / completed.length,
-            )
-          : 0,
-        pointsCost: all.reduce(
-          (n, t) => n + (Number(t.output?.pointsCost) || 0),
-          0,
-        ),
-        archiveFailures: all.filter((t) =>
-          ["partial", "failed"].includes(t.archiveStatus),
-        ).length,
-      },
-      total: filtered.length,
+      stats: { ...stats, blockedQueued },
+      total,
       offset,
       limit,
-      tasks: filtered.slice(offset, offset + limit).map((t) => ({
+      tasks: tasks.map((t) => ({
         id: t.id,
         title: t.title,
         tags: taskTags(t),
@@ -458,7 +412,7 @@ export class TaskManager extends EventEmitter {
         startedAt: t.startedAt,
         deadlineAt: this.deadline(t, settings),
         finishedAt: t.finishedAt,
-        timing: taskTiming(t, this.clock()),
+        timing: taskTiming(t, now),
         queuePosition: positions.get(t.id),
         lastError: t.lastError,
         errorCode: t.errorCode,

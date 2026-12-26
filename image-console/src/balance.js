@@ -4,17 +4,41 @@ import { statusPaths } from "./presets.js";
 
 const fingerprint = (key) => createHash("sha256").update(key || "").digest("hex").slice(0, 16);
 const validBalance = (value) => typeof value === "number" && Number.isFinite(value);
-function consumption(tasks, provider, key) {
-  const own = tasks.filter(t => !t.legacySimulation && (t.input?.provider ?? "liblib") === provider && t.credentialFingerprint === fingerprint(key));
-  const cost = (t) => provider === "openai" ? t.output?.costUSD : t.output?.pointsCost;
-  const known = own.filter(t => typeof cost(t) === "number" && Number.isFinite(cost(t)) && cost(t) >= 0);
+function consumption(provider) {
   return {
-    spent: Number(known.reduce((sum, t) => sum + cost(t), 0).toFixed(9)),
+    spent: 0,
     spentEstimated: provider === "openai",
-    spentTaskCount: known.length,
-    unsettledTaskCount: own.filter(t => !known.includes(t) && (t.startedAt != null || t.remoteId)).length,
+    spentTaskCount: 0,
+    unsettledTaskCount: 0,
     spendScope: "本控制台中当前凭据的任务记录（含归档任务），不包含其他应用的消耗。",
   };
+}
+
+function ledger(queries, settings) {
+  const keys = { liblib: fingerprint(settings.accessKey), openai: fingerprint(settings.openaiApiKey) };
+  const totals = { liblib: consumption("liblib"), openai: consumption("openai") };
+  let task, recorded;
+  for (const item of queries.billing(keys.liblib, keys.openai)) {
+    const provider = item.input?.provider ?? "liblib";
+    if (provider !== "openai" && item.credentialFingerprint === keys.liblib) {
+      const dated = item.finishedAt ?? item.createdAt;
+      const known = validBalance(item.output?.accountBalance);
+      if (known && (!recorded || dated > (recorded.finishedAt ?? recorded.createdAt))) recorded = item;
+      if (item.remoteId && statusPaths.includes(item.input?.statusPath)) {
+        const previous = validBalance(task?.output?.accountBalance);
+        if (!task || (known && !previous) || (known === previous && item.createdAt > task.createdAt)) task = item;
+      }
+    }
+    if (item.legacySimulation || !Object.hasOwn(keys, provider) || item.credentialFingerprint !== keys[provider]) continue;
+    const total = totals[provider];
+    const cost = provider === "openai" ? item.output?.costUSD : item.output?.pointsCost;
+    if (Number.isFinite(cost) && cost >= 0) {
+      total.spent += cost;
+      total.spentTaskCount++;
+    } else if (item.startedAt != null || item.remoteId) total.unsettledTaskCount++;
+  }
+  for (const total of Object.values(totals)) total.spent = Number(total.spent.toFixed(9));
+  return { totals, task, recorded };
 }
 
 /** Read-only observations: never create tasks, charge quota, or rewrite task history. */
@@ -44,11 +68,11 @@ export class BalanceService {
     return promise;
   }
   async read(settings) {
-    const tasks = this.manager.store.tasks(undefined, { includeArchived: true });
-    const liblib = { ...await this.liblib(settings, tasks), ...consumption(tasks, "liblib", settings.accessKey) };
+    const { totals, task, recorded } = ledger(this.manager.store.queries, settings);
+    const liblib = { ...await this.liblib(settings, task, recorded), ...totals.liblib };
     return { checkedAt: this.clock(), refreshIntervalMs: 60000, providers: [liblib, {
       id: "openai", name: "OpenAI", unit: "USD", balance: null,
-      ...consumption(tasks, "openai", settings.openaiApiKey),
+      ...totals.openai,
       status: settings.openaiApiKey ? "unsupported" : "unconfigured",
       message: settings.openaiApiKey
         ? "无法自动读取 OpenAI 余额，改为显示已消耗金额。金额根据返回用量与公开费率估算，实际以官方账单为准。"
@@ -56,16 +80,10 @@ export class BalanceService {
       billingUrl: "https://platform.openai.com/settings/organization/billing/overview",
     }] };
   }
-  async liblib(settings, allTasks) {
+  async liblib(settings, task, recorded) {
     const base = { id: "liblib", name: "LiblibAI", unit: "points", balance: null,
       billingUrl: "https://www.liblib.art/apis" };
     if (!settings.accessKey || !settings.secretKey) return { ...base, status: "unconfigured", message: "尚未完整配置 LiblibAI AK/SK，请在运行设置中配置。" };
-    const tasks = allTasks.filter(t =>
-      t.input?.provider !== "openai" && t.credentialFingerprint === fingerprint(settings.accessKey));
-    const task = tasks.filter(t => t.remoteId && statusPaths.includes(t.input?.statusPath))
-      .sort((a, b) => Number(validBalance(b.output?.accountBalance)) - Number(validBalance(a.output?.accountBalance)) || b.createdAt - a.createdAt)[0];
-    const recorded = tasks.filter(t => validBalance(t.output?.accountBalance))
-      .sort((a, b) => (b.finishedAt ?? b.createdAt) - (a.finishedAt ?? a.createdAt))[0];
     const fallback = recorded ? { balance: recorded.output.accountBalance, recordedAt: recorded.finishedAt ?? recorded.createdAt } : {};
     const note = "来源：已有任务状态接口的 accountBalance，可能为任务结算时余额；实时余额以官方控制台为准。";
     if (!task) return { ...base, ...fallback, status: recorded ? "stale" : "no_task", message: "当前账号没有可查询的已有任务。余额查询不会创建生图任务。", note };

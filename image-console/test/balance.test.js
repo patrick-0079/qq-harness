@@ -14,7 +14,7 @@ function fixture(fetchImpl) {
   const fingerprint = createHash("sha256").update(settings.accessKey).digest("hex").slice(0, 16);
   const tasks = [{ id: "local-task", createdAt: 1000, finishedAt: 2000, remoteId: "remote-task", credentialFingerprint: fingerprint,
     input: { statusPath: "/api/generate/webui/status" }, output: { accountBalance: 25 }, status: "succeeded", archived: true }];
-  const manager = { settings: () => ({ ...settings }), store: { tasks: () => structuredClone(tasks) } };
+  const manager = { settings: () => ({ ...settings }), store: { queries: { billing: () => structuredClone(tasks) } } };
   const service = new BalanceService(manager, { fetchImpl, clock: () => now });
   return { service, tasks, settings, advance: () => { now += 11000; } };
 }

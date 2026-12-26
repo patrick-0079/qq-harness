@@ -234,14 +234,9 @@ export function createApplication({
             201,
           );
         if (req.method === "GET" && path === "/api/generation/request") {
-          const task = store
-            .tasks(undefined, { includeArchived: true })
-            .find(
-              (t) =>
-                integration.own(t, clientId, instanceId, scope) &&
-                t.origin.requestId === url.searchParams.get("requestId"),
-            );
-          if (!task) throw new AppError("任务不存在", 404);
+          const task = store.findRequest(clientId, instanceId, url.searchParams.get("requestId"));
+          if (!task || !integration.own(task, clientId, instanceId, scope))
+            throw new AppError("任务不存在", 404);
           return json(integration.dto(task));
         }
         const match = path.match(

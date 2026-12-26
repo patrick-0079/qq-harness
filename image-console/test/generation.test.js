@@ -66,7 +66,7 @@ async function fixture(t, generationOptions) {
   };
   return { ...app, url, directory, input, status };
 }
-test("status reads one snapshot, preserves global FIFO and includes archived charges only in quotas", async (t) => {
+test("status avoids full history reads, preserves global FIFO and includes archived charges only in quotas", async (t) => {
   const f = await fixture(t);
   const a = await f.integration.create(f.input("a"));
   const b = await f.integration.create(f.input("b", "project:2"));
@@ -75,7 +75,7 @@ test("status reads one snapshot, preserves global FIFO and includes archived cha
   assert.equal((await f.integration.create(f.input("a"))).id, a.id);
   const reads = t.mock.method(f.store, "tasks");
   const status = f.status("project:2");
-  assert.equal(reads.mock.callCount(), 1);
+  assert.equal(reads.mock.callCount(), 0);
   assert.equal(status.global.used, 2);
   assert.equal(status.queue.queued, 1);
   assert.equal(status.tasks[0].queuePosition, 1);
