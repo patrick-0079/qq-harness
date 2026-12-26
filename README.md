@@ -12,7 +12,9 @@
 
 推送前使用 Gitleaks 检查完整历史：`gitleaks git . --log-opts=--all --redact=100`。仓库规则另外检测供应商凭据字面量和真实长度的会话标识；待提交文件也须在提交前单独扫描。
 
-[Image Console](image-console/README.md) 随本仓库提供，独立维护依赖和数据。已有部署可继续使用显式指定的服务目录和数据目录。升级前请确认设置指向原数据目录。
+[Image Console](image-console/README.md) 随本仓库提供，独立维护依赖和数据。完整验收会把图片服务代码、页面和锁定版本的依赖装入候选版本。显式指定的图片服务目录优先，数据目录保持独立。详见[图片服务的发布与迁移说明](doc/image-generation.md)。
+
+[代码检查记录](doc/code-review-20261226.md)和[架构调整与性能实测](doc/architecture-20261226.md)列出了回归用例、对比口径和复现命令。
 
 ## 启动
 
