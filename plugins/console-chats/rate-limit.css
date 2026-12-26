@@ -1,0 +1,104 @@
+.chat-pressure {
+  flex: none;
+  margin: 0 12px 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  min-width: 0;
+  color: var(--text);
+  font-size: 12px;
+}
+.chat-pressure.compact,
+.chat-pressure-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+.chat-pressure-badge {
+  padding: 1px 7px;
+  border: 1px solid currentColor;
+  border-radius: 12px;
+  font-size: 11px;
+}
+.chat-pressure-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px 18px;
+  margin-top: 8px;
+}
+.chat-pressure-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.chat-pressure-metric > span {
+  color: var(--muted);
+}
+.chat-pressure-metric > strong {
+  color: var(--text);
+  line-height: 1.4;
+}
+.chat-pressure-metric progress {
+  display: block;
+  height: 5px;
+  width: 100%;
+  border: none;
+  border-radius: 4px;
+  overflow: hidden;
+  appearance: none;
+  accent-color: currentColor;
+}
+.chat-pressure-metric progress::-webkit-progress-bar {
+  background: var(--line);
+}
+.chat-pressure-metric progress::-webkit-progress-value {
+  background: currentColor;
+}
+.chat-pressure-metric progress::-moz-progress-bar {
+  background: currentColor;
+}
+.chat-pressure-note {
+  margin: 7px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.directory-name .chat-pressure-summary {
+  display: block;
+  margin-top: 3px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: 10px;
+  line-height: 1.45;
+}
+.chat-pressure-summary > span {
+  display: block;
+}
+.pressure-normal,
+.chat-pressure-summary.pressure-normal {
+  color: #23865b;
+}
+.pressure-warning,
+.chat-pressure-summary.pressure-warning {
+  color: #b77913;
+}
+.pressure-limited,
+.chat-pressure-summary.pressure-limited {
+  color: #d44444;
+}
+.pressure-muted,
+.chat-pressure-summary.pressure-muted {
+  color: var(--muted);
+}
+@container (max-width: 530px) {
+  .chat-pressure-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .chat-pressure-metric:nth-child(2) {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+}

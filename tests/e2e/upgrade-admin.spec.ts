@@ -176,7 +176,7 @@ test('会话容器只有选择入口，不创建容器，选择提交已有容�
   });
 });
 
-test('强制触发实际提交一轮，运行左右分栏可复制ID；消息存档可实时查看未读', async ({
+test('强制触发实际提交一轮，进入运行详情可复制ID；消息存档可实时查看未读', async ({
   page,
   request,
   context,
@@ -207,15 +207,18 @@ test('强制触发实际提交一轮，运行左右分栏可复制ID；消息存
   const id = (await (await sent).json()).id;
   expect(id).toBeTruthy();
   await page.getByRole('tab', { name: '运行记录', exact: true }).click();
+  await page.getByRole('button', { name: '查看记录 ' + id, exact: true }).click();
   const detail = page.getByRole('region', { name: '运行详情' });
-  await expect(detail.getByText(id, { exact: true })).toBeVisible();
-  await expect(page.locator('.run-list')).toBeVisible();
+  await expect(detail).toBeVisible();
+  await expect(page.getByRole('button', { name: /^查看记录 / })).toHaveCount(0);
   await expect(page.getByRole('dialog', { name: '运行详情' })).toHaveCount(0);
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await detail.locator('summary').filter({ hasText: '运行标识与用量' }).click();
+  await expect(detail.getByText(id, { exact: true })).toBeVisible();
   await detail.getByRole('button', { name: '复制对话ID' }).click();
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(id);
   await page.screenshot({
-    path: 'test-results/upgrade-run-split.png',
+    path: 'test-results/upgrade-run-detail.png',
     fullPage: true,
   });
 });

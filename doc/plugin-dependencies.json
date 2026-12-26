@@ -167,6 +167,7 @@
       "harness.access",
       "harness.adapter",
       "harness.conversation",
+      "harness.image-generation",
       "harness.memory",
       "harness.outbound",
       "harness.tools"
@@ -302,6 +303,7 @@
       "harness.adapter",
       "harness.agent",
       "harness.config",
+      "harness.outbound",
       "harness.storage",
       "harness.system-control"
     ],
@@ -505,6 +507,34 @@
     "client": false
   },
   {
+    "id": "image-generation",
+    "directory": "image-generation",
+    "source": "plugins/image-generation/src/index.ts",
+    "mode": "默认装配",
+    "requires": [
+      "harness.access",
+      "harness.agent",
+      "harness.config",
+      "harness.http",
+      "harness.media",
+      "harness.outbound",
+      "harness.storage",
+      "harness.system-control",
+      "harness.tools"
+    ],
+    "provides": [
+      "harness.image-generation"
+    ],
+    "optional": [
+      "harness.operations.alerts"
+    ],
+    "clientRequires": [
+      "console-settings",
+      "console-chats"
+    ],
+    "client": true
+  },
+  {
     "id": "image-studio",
     "directory": "image-studio",
     "source": "plugins/image-studio/src/index.ts",
@@ -519,8 +549,10 @@
     ],
     "provides": [],
     "optional": [],
-    "clientRequires": [],
-    "client": false
+    "clientRequires": [
+      "console-chats"
+    ],
+    "client": true
   },
   {
     "id": "media-runtime",
@@ -528,6 +560,7 @@
     "source": "plugins/media-runtime/src/index.ts",
     "mode": "默认装配",
     "requires": [
+      "harness.access",
       "harness.adapter",
       "harness.config",
       "harness.http",
@@ -652,6 +685,7 @@
       "harness.system-control"
     ],
     "provides": [
+      "harness.operations.alerts",
       "harness.operations.ingress"
     ],
     "optional": [
@@ -676,6 +710,7 @@
       "harness.outbound"
     ],
     "optional": [
+      "harness.media",
       "harness.traces"
     ],
     "clientRequires": [],
@@ -752,6 +787,24 @@
     ],
     "clientRequires": [],
     "client": true
+  },
+  {
+    "id": "snowluma-status-command",
+    "directory": "snowluma-status-command",
+    "source": "plugins/snowluma-status-command/src/index.ts",
+    "mode": "默认装配",
+    "requires": [
+      "harness.access",
+      "harness.adapter",
+      "harness.config",
+      "harness.conversation",
+      "harness.outbound",
+      "harness.snowluma"
+    ],
+    "provides": [],
+    "optional": [],
+    "clientRequires": [],
+    "client": false
   },
   {
     "id": "sticker-tools",

@@ -7,6 +7,7 @@ import { createApplication } from '../apps/server/src/app.js';
 import { containerRuntimeService, containerJobsService, adapterService } from '@qq-harness/domain';
 import { runContainerCli } from '@qq-harness/container-runtime';
 import { writeJsonAtomic } from '@qq-harness/files';
+import { CONTAINER_WORKSPACE } from '@qq-harness/contracts';
 if (!process.argv.includes('--real')) throw Error('需要显式 --real；使用独立数据和 mock QQ');
 const root = fileURLToPath(new URL('../', import.meta.url));
 const dataDir = fs.mkdtempSync(path.join(root, 'var/container-pool-acceptance-'));
@@ -89,7 +90,7 @@ try {
   assert.notEqual(other.exitCode, 0);
   checks.privateFilesAndSelection = true;
   const jobs = app.runtime.use(containerJobsService);
-  const victim = jobs.start(A, { command: 'echo $$; sleep 60' });
+  const victim = jobs.start(A, { command: 'echo $$; sleep 60', workdir: CONTAINER_WORKSPACE });
   await until(() => jobs.get(A, victim.id).stdout.trim().length > 0);
   const victimPid = Number(jobs.get(A, victim.id).stdout.trim());
   assert(Number.isInteger(victimPid) && victimPid > 1);
@@ -103,9 +104,10 @@ try {
   assert.match(killAttempt.stderr, /PermissionError/);
   await jobs.cancel(A, victim.id);
   checks.crossUserSignalDenied = true;
-  const sibling = jobs.start(B, { command: 'echo sibling-ready; sleep 4; echo sibling-done' });
+  const sibling = jobs.start(B, { command: 'echo sibling-ready; sleep 4; echo sibling-done', workdir: CONTAINER_WORKSPACE });
   await until(() => jobs.get(B, sibling.id).stdout.includes('sibling-ready'));
   const cancel = jobs.start(A, {
+    workdir: CONTAINER_WORKSPACE,
     command:
       "python3 -c 'import os,time;pid=os.fork();os.setsid() if pid==0 else None;child=os.fork() if pid==0 else -1;os._exit(0) if child>0 else None;time.sleep(60)'",
   });
@@ -136,7 +138,7 @@ try {
   assert.equal(jobs.get(B, sibling.id).status, 'completed');
   assert.match(jobs.get(B, sibling.id).stdout, /sibling-done/);
   checks.cancelOnePreservesSiblingAndContainer = true;
-  await assert.rejects(runtime.execute(A, { command: 'sleep 60', timeoutMs: 1000 }));
+  await assert.rejects(runtime.execute(A, { command: 'sleep 60', workdir: CONTAINER_WORKSPACE, timeoutMs: 1000 }));
   assert((await runtime.inspect(A)).running);
   checks.timeoutKeepsContainer = true;
   await runtime.stopResource(first.id);

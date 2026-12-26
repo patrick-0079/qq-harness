@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { createApplication } from '../apps/server/src/app.js';
 import { extensionService, type ExtensionHost } from '@qq-harness/extension-compat';
-import { containerRuntimeService, toolService, configService } from '@qq-harness/domain';
+import { containerRuntimeService, configService } from '@qq-harness/domain';
 import { fakeContainerCli } from './fixtures/container-cli.js';
 import { TASK_SCRIPT } from '../plugins/container-runtime/src/task-process.js';
 

@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <title>运行设置 · Image Console</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script src="/settings.js" type="module"></script>
+  </head>
+  <body>
+    <aside class="sidebar">
+      <a href="/" class="brand"
+        ><span class="brand-icon">I<span>↗</span></span
+        ><span>image<span class="brand-sub">LOCAL CONSOLE</span></span></a
+      >
+      <p class="nav-caption">工作空间</p>
+      <a class="nav-item" href="/generate">✦ 生图工作台</a>
+      <a class="nav-item" href="/"
+        ><span aria-hidden="true">▤</span>生成任务<span
+          class="nav-count"
+          id="nav-total"
+          >0</span
+        ></a
+      >
+      <a class="nav-item" href="/balance">◈ 渠道余额</a>
+      <a class="nav-item selected" href="/settings" aria-current="page"
+        ><span aria-hidden="true">⚙</span>运行设置</a
+      >
+      <a
+        class="nav-item"
+        href="https://resonate.feishu.cn/wiki/UAMVw67NcifQHukf8fpccgS5n6d"
+        target="_blank"
+        rel="noopener noreferrer"
+        ><span>↗</span>LiblibAI 文档</a
+      >
+      <a
+        class="nav-item"
+        href="https://developers.openai.com/api/docs/guides/image-generation"
+        target="_blank"
+        rel="noopener noreferrer"
+        ><span>↗</span>OpenAI 文档</a
+      >
+      <div class="sidebar-note">
+        <span class="local-dot"></span>本机工作空间
+        <p>任务与记录保存在本地<br />关闭页面后，服务仍可运行。</p>
+      </div>
+      <div class="sidebar-footer">
+        <span class="avatar">IC</span
+        ><span>Image Console<small>Node.js · v1.0</small></span>
+      </div>
+    </aside>
+    <main>
+      <header class="topbar">
+        <span
+          >工作空间 <span class="slash">/</span> <strong>运行设置</strong></span
+        >
+        <div>
+          <span id="connection" class="connection">连接中</span
+          ><button class="api-chip" id="api-status" data-action="settings">
+            LiblibAI / OpenAI
+          </button>
+        </div>
+      </header>
+      <div class="workspace settings-workspace">
+        <section class="page-heading">
+          <div>
+            <p class="eyebrow">RUNTIME SETTINGS</p>
+            <h1>运行设置</h1>
+            <p class="subtitle">配置调度参数、模型和 API 凭证。</p>
+          </div>
+          <a class="secondary" href="/">返回任务列表</a>
+        </section>
+        <form id="settings-form" class="settings-page">
+          <section class="settings-section">
+            <h2>运行参数</h2>
+            <section class="startup-config">
+              <h3>当前启动信息 <span class="optional">只读</span></h3>
+              <dl>
+                <dt>监听地址</dt>
+                <dd id="runtime-host">—</dd>
+                <dt>端口</dt>
+                <dd id="runtime-port">—</dd>
+                <dt>数据目录</dt>
+                <dd id="runtime-directory">—</dd>
+              </dl>
+              <p class="help-text">
+                通过 --host、--port、--data-dir 配置服务启动参数。
+              </p>
+            </section>
+            <div class="field-grid">
+              <label
+                >最大并发任务数<input
+                  type="number"
+                  name="maxConcurrency"
+                  min="1"
+                  max="100"
+                  required
+                /><small>本地同时执行数，不等同于 OpenAI 每分钟图片额度；默认 3。</small></label
+              ><label
+                >提交间隔（毫秒）<input
+                  type="number"
+                  name="submitIntervalMs"
+                  min="1000"
+                  max="60000"
+                  required
+              /></label>
+            </div>
+            <div class="field-grid">
+              <label
+                >状态查询间隔（毫秒）<input
+                  type="number"
+                  name="pollIntervalMs"
+                  min="1000"
+                  max="60000"
+                  required /></label
+              ><label
+                >单次请求超时（毫秒）<input
+                  type="number"
+                  name="requestTimeoutMs"
+                  min="1000"
+                  max="120000"
+                  required
+              /></label>
+            </div>
+            <label
+              >任务监控提醒阈值（毫秒）<input
+                type="number"
+                name="taskTimeoutMs"
+                min="10000"
+                max="86400000"
+                required
+              /><small>仅提示；达到下方任务执行超时后会失败并释放并发。</small></label
+            >
+            <label>任务执行超时（分钟）<input name="generationTimeoutMinutes" type="number" min="1" max="1440" step="1" required /><small>默认十分钟，从开始执行起算，不含排队；超时判失败并释放并发。已提交但费用未知时保留额度，不自动重新生成。</small></label>
+          </section>
+          <section class="settings-section">
+            <h2>API 凭证</h2>
+            <h3>OpenAI</h3>
+            <label
+              >OpenAI 流量代理<input
+                name="openaiProxy"
+                placeholder="http://127.0.0.1:7897"
+              /><small>留空直连；仅用于 OpenAI 请求。</small></label
+            >
+            <p id="openai-credential-status" class="help-text"></p>
+            <label
+              >OpenAI API Key<input
+                name="openaiApiKey"
+                type="password"
+                autocomplete="new-password"
+                placeholder="留空保留现有值"
+            /></label>
+            <label class="checkbox-label"
+              ><input name="clearOpenaiCredentials" type="checkbox" />清除本地
+              OpenAI API Key</label
+            >
+            <label
+              >OpenAI 生图请求超时（毫秒）<input
+                name="openaiTimeoutMs"
+                type="number"
+                min="10000"
+                max="3600000"
+                required
+              /><small>默认 600000（十分钟）。任务执行超时也会终止等待；不会自动重新提交。</small></label
+            >
+            <h3>LiblibAI</h3>
+            <label
+              >LiblibAI 流量代理<input
+                name="liblibProxy"
+                placeholder="留空直连，或 http://127.0.0.1:7897"
+              /><small>用于 Liblib API、OSS 上传和结果图片下载。</small></label
+            >
+            <p id="credential-status" class="help-text"></p>
+            <label
+              >AccessKey<input
+                name="accessKey"
+                type="password"
+                autocomplete="off"
+                placeholder="留空保留现有值"
+            /></label>
+            <label
+              >SecretKey<input
+                name="secretKey"
+                type="password"
+                autocomplete="new-password"
+                placeholder="留空保留现有值"
+            /></label>
+            <label
+              >回调签名密钥<input
+                name="callbackSecret"
+                type="password"
+                autocomplete="new-password"
+                placeholder="留空保留现有值"
+              /><small>通用完成通知的 HMAC-SHA256 签名。</small></label
+            >
+            <p class="help-text">
+              密钥仅保存在数据目录的 config.json，不会回显。优先级：启动参数 →
+              环境变量 → 本地配置。
+            </p>
+            <label class="checkbox-label"
+              ><input name="clearCredentials" type="checkbox" />清除本地 Liblib
+              API 密钥</label
+            >
+          </section>
+          <section class="settings-section">
+            <h2>生成默认值</h2>
+            <label
+              >GPT Image 默认质量<select name="openaiQuality">
+                <option value="auto">auto · 由模型决定</option>
+                <option value="low">low</option>
+                <option value="medium">medium</option>
+                <option value="high">high</option>
+                <option value="xhigh">xhigh · 仅 GPT Image 2.5</option>
+                <option value="max">max · 仅 GPT Image 2.5</option>
+              </select></label
+            >
+            <p class="help-text">
+              GPT Image 价格以美元 / token
+              计费，质量和尺寸影响实际用量；任务费用是按返回用量计算的估算值，账单以
+              OpenAI 为准。Liblib 积分独立统计。
+            </p>
+            <div class="field-grid">
+              <label>默认文生图模型<select name="textModel"></select></label
+              ><label>默认图生图模型<select name="imageModel"></select></label>
+            </div>
+            <p class="help-text">
+              画幅按每次请求决定：明确指定优先，其次跟随参考图；都未提供时随机选择横版或竖版。
+            </p>
+            <label
+              >生成请求提示词注入<textarea
+                name="promptInjection"
+                rows="4"
+                maxlength="1000"
+              ></textarea
+              ><small
+                >标准生图接口强制追加到生成请求中，随任务归档。清空停止注入。</small
+              ></label
+            >
+          </section>
+          <section class="settings-section">
+            <h2>模型与价格</h2>
+            <p class="help-text">
+              LiblibAI 使用积分；OpenAI 使用美元费率。实际扣费以供应商结算为准。
+            </p>
+            <div class="table-scroll">
+              <table aria-label="生图模型价格">
+                <thead>
+                  <tr>
+                    <th>模型 / 档位</th>
+                    <th>支持能力</th>
+                    <th>价格 / 计费依据</th>
+                  </tr>
+                </thead>
+                <tbody id="model-prices"></tbody>
+              </table>
+            </div>
+          </section>
+          <div class="settings-actions">
+            <p id="settings-error" class="form-error hidden" role="alert"></p>
+            <span id="settings-status" role="status"></span
+            ><button class="primary" type="submit">保存设置</button>
+          </div>
+        </form>
+      </div>
+    </main>
+    <div id="toast" role="status" class="toast hidden"></div>
+  </body>
+</html>

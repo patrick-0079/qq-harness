@@ -11,6 +11,7 @@ import {
   storageService,
   toolService,
   imageContent,
+  findStoredMessage,
   type ToolContext,
 } from '@qq-harness/domain';
 import { publicFetch, readJson, writeJsonAtomic } from '@qq-harness/files';
@@ -34,6 +35,7 @@ const optionsInput = z
   .object({
     url: z.url().optional(),
     messageId: z.string().min(1).optional(),
+    assetId: z.string().uuid().optional(),
     rotate: z.union([z.literal(0), z.literal(90), z.literal(180), z.literal(270)]).default(0),
     flip: z.enum(['none', 'horizontal', 'vertical']).default('none'),
     grayscale: z.boolean().default(false),
@@ -45,6 +47,7 @@ const optionsInput = z
   .strict();
 type EditOptions = z.infer<typeof optionsInput>;
 interface Preview {
+  assetId: string;
   token: string;
   file: string;
   mime: string;
@@ -64,6 +67,7 @@ export function imageStudio(dataDir: string, network: typeof publicFetch = publi
   return definePlugin({
     id: 'image-studio',
     name: '图片工坊',
+    client: { entry: 'builtin:image-studio' },
     requires: [
       configService.id,
       mediaService.id,
@@ -148,13 +152,25 @@ export function imageStudio(dataDir: string, network: typeof publicFetch = publi
           ctx.log('图片已发出，但发送历史保存失败：' + String(e));
         }
       };
-      const source = async (c: ToolContext, args: { url?: string; messageId?: string }) => {
-        if (!!args.url === !!args.messageId)
-          throw new Error('url 与 messageId 必须二选一，或使用已预览的 token');
-        if (args.url) return { url: args.url, ...(await media.fetchImage(args.url, c.run.signal)) };
-        const message = storage
-          .messages(c.chatKey)
-          .find((m) => m.id === args.messageId || String(m.localId) === args.messageId);
+      const source = async (c: ToolContext, args: { url?: string; messageId?: string; assetId?: string }) => {
+        if ([args.url, args.messageId, args.assetId].filter(Boolean).length !== 1)
+          throw new Error('url、messageId、assetId 必须三选一，或使用已预览的 token');
+        if (args.assetId)
+          return {
+            url: `asset:${args.assetId}`,
+            ...(await media.assetImage(c.chatKey, args.assetId, c.run.signal)),
+          };
+        if (args.url) {
+          const raw = await media.fetchImage(args.url, c.run.signal);
+          await media.saveImage(
+            c.chatKey,
+            raw,
+            { kind: 'web', key: args.url, label: '工坊获取原图' },
+            c.run.signal,
+          );
+          return { url: args.url, ...raw };
+        }
+        const message = findStoredMessage(storage, c.chatKey, args.messageId!);
         if (!message) throw new Error('当前会话没有该消息');
         const image = media.references(c.chatKey, message.localId).find((r) => r.kind === 'image');
         if (!image) throw new Error('该消息没有图片');
@@ -216,11 +232,18 @@ export function imageStudio(dataDir: string, network: typeof publicFetch = publi
         const final = edited ? await sharp(bytes, { limitInputPixels: 60000000 }).metadata() : metadata;
         c.run.assertActive();
         ctx.assertActive();
+        const asset = await media.saveImage(
+          c.chatKey,
+          { bytes, mime },
+          { kind: 'studio', key, label: edited ? '工坊处理图片' : '工坊原图' },
+          c.run.signal,
+        );
         if (state.entries.size >= 20) drop(state, state.entries.values().next().value!);
         const token = randomUUID(),
           file = path.join(previews, token + '.bin');
         fs.writeFileSync(file, bytes);
         const item: Preview = {
+          assetId: asset.id,
           token,
           file,
           mime,
@@ -248,6 +271,7 @@ export function imageStudio(dataDir: string, network: typeof publicFetch = publi
             .jpeg({ quality: 80 })
             .toBuffer();
           return {
+            assetId: item.assetId,
             token: item.token,
             width: item.width,
             height: item.height,
@@ -255,7 +279,7 @@ export function imageStudio(dataDir: string, network: typeof publicFetch = publi
             content: [
               {
                 type: 'text',
-                text: `预览 ${item.width}×${item.height}，${item.edited ? '已处理' : '原图直通（未重编码）'}。要发送请传 token=${item.token}、send=true。`,
+                text: `预览 ${item.width}×${item.height}，${item.edited ? '已处理' : '原图直通（未重编码）'}。要发送请传 token=${item.token}、send=true。原图已保存 assetId=${item.assetId}，可用于图生图。`,
               },
               imageContent(preview, 'image/jpeg'),
             ],
@@ -277,6 +301,7 @@ export function imageStudio(dataDir: string, network: typeof publicFetch = publi
         }
         drop(state, item);
         return {
+          assetId: item.assetId,
           sent: true,
           messageId: result.id,
           width: item.width,
@@ -290,7 +315,7 @@ export function imageStudio(dataDir: string, network: typeof publicFetch = publi
         displayName: '图片工坊 · 处理与预览',
         category: 'media',
         description:
-          '旋转、翻转、黑白、缩放图片；默认仅预览。没有编辑参数时发送原始字节。先预览，再用同一 token 与 send=true 发送；url 和 messageId 二选一。',
+          '旋转、翻转、黑白、缩放图片；默认仅预览。没有编辑参数时发送原始字节。先预览，再用同一token与send=true发送；url、messageId、assetId三选一。返回持久assetId，可用于图生图。',
         parameters: z.toJSONSchema(optionsInput),
         available,
         parse: (a) => optionsInput.parse(a),

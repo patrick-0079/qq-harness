@@ -16,7 +16,6 @@ import {
   chatKeySchema,
   memoryTierSchema,
   type Archive,
-  type MemoryRecord,
   type MemoryTier,
   type MemoryConsolidationStatus,
   type MemorySchedule,

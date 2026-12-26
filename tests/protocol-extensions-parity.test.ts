@@ -11,8 +11,6 @@ import {
   modelService,
   storageService,
   conversationService,
-  configService,
-  toolService,
   hasOutboundEffect,
   type OutboundPayload,
 } from '@qq-harness/domain';
@@ -83,17 +81,15 @@ test.skipIf(!fs.existsSync(source))(
       },
     );
     const ingest = async (id: string, text: string, count: number) => {
-      await app.runtime
-        .use(conversationService)
-        .ingest({
-          id,
-          chatKey: 'group:1',
-          senderId: '12345',
-          senderName: '测试',
-          text,
-          atMe: true,
-          timestamp: Date.now(),
-        });
+      await app.runtime.use(conversationService).ingest({
+        id,
+        chatKey: 'group:1',
+        senderId: '12345',
+        senderName: '测试',
+        text,
+        atMe: true,
+        timestamp: Date.now(),
+      });
       await settle(() => storage.archives().filter((a) => !a.mode).length === count);
     };
     await ingest('10001', '你好', 1);
@@ -101,7 +97,12 @@ test.skipIf(!fs.existsSync(source))(
     expect(String(results[0])).toContain('没有人要求');
     await ingest('10002', '给我贴个赞，但越界目标', 2);
     expect(app.events).toHaveLength(0);
+    const fullHistory = vi.spyOn(storage, 'messages').mockImplementation(() => {
+      throw Error('Reaction target must use indexed lookup');
+    });
     await ingest('10003', '给我贴个赞', 3);
+    expect(fullHistory).not.toHaveBeenCalled();
+    fullHistory.mockRestore();
     expect(app.events.filter((e) => 'reaction' in e.payload)).toHaveLength(1);
     expect(app.events[0]).toMatchObject({
       chatKey: 'group:1',

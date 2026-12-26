@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   Action,
@@ -31,6 +31,7 @@ function History({ item, chatKey }: { item: MemoryRecord; chatKey: string }) {
   const host = useHost();
   const query = useQuery({
     queryKey: ['agent-memory', 'history', item.id, item.revision],
+    meta: { events: [] },
     queryFn: ({ signal }) =>
       host.api.request<{ record: MemoryRecord; changedAt: number }[]>(
         `/api/memory/records/${enc(item.id)}/history?chatKey=${enc(chatKey)}`,
@@ -84,6 +85,7 @@ export function MemoryWorkspace({ context }: SlotProps) {
   const concrete = chatKey !== 'default';
   const query = useQuery({
     queryKey: ['agent-memory', 'workspace', chatKey, tier],
+    meta: { events: ['memory.changed', 'config.changed'], eventScope: { chatKey } },
     enabled: concrete && page === 'manage',
     queryFn: ({ signal }) =>
       host.api.request<(MemoryRecord | ScratchpadNote)[]>(
@@ -95,26 +97,22 @@ export function MemoryWorkspace({ context }: SlotProps) {
   });
   const tasks = useQuery({
     queryKey: ['agent-memory', 'requests', chatKey],
+    meta: { events: ['memory.request.changed'], eventScope: { chatKey } },
     enabled: concrete && page === 'manage',
     queryFn: ({ signal }) =>
       host.api.request<MemoryRequest[]>(`/api/memory/requests?chatKey=${enc(chatKey)}`, { signal }),
-    refetchInterval: 1500,
+    refetchInterval: 30000,
   });
   const schedule = useQuery({
     queryKey: ['agent-memory', 'schedule', chatKey],
+    meta: { events: ['memory.request.changed', 'config.changed'], eventScope: { chatKey } },
     enabled: concrete && page === 'manage',
     queryFn: ({ signal }) =>
       host.api.request<MemoryConsolidationStatus>(`/api/memory/consolidation?chatKey=${enc(chatKey)}`, {
         signal,
       }),
-    refetchInterval: 5000,
+    refetchInterval: 30000,
   });
-  useEffect(() => {
-    void host.queries.invalidateQueries(
-      { queryKey: ['agent-memory', 'workspace', chatKey] },
-      { cancelRefetch: false },
-    );
-  }, [tasks.data, chatKey, host]);
   const submit = async (text: string, ids = targetIds) => {
     setPending(true);
     setNotice('');
@@ -145,7 +143,10 @@ export function MemoryWorkspace({ context }: SlotProps) {
       setInstruction('');
       setTargetIds([]);
       setViewing(undefined);
-      await host.queries.invalidateQueries({ queryKey: ['agent-memory'] }, { cancelRefetch: false });
+      await host.queries.invalidateQueries(
+        { queryKey: ['agent-memory', 'requests', chatKey] },
+        { cancelRefetch: false },
+      );
     } catch (error) {
       setNotice(error instanceof Error ? error.message : String(error));
     } finally {

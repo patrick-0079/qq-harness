@@ -9,6 +9,7 @@ import { httpService } from '@qq-harness/domain';
 export function transportHttp(options: { token?: string; origins?: string[] } = {}) {
   const app = new Hono();
   const routes = new Map<string, (request: Request) => Response | Promise<Response>>();
+  const webhooks = new Map<string, (request: Request) => Response | Promise<Response>>();
   let host: HostControl | undefined;
   const session = randomBytes(32).toString('hex');
   const matchToken = (value: string) => {
@@ -16,9 +17,21 @@ export function transportHttp(options: { token?: string; origins?: string[] } = 
       provided = Buffer.from(value);
     return actual.length === provided.length && timingSafeEqual(actual, provided);
   };
+  // Webhooks authenticate their signed raw bodies; management sessions do not
+  // apply to machine callbacks. Registration is generic and plugin-owned.
+  app.all('/hooks/*', async (c) => {
+    const url = new URL(c.req.url);
+    if (!['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) || c.req.header('Origin'))
+      return c.json({ error: 'Webhook source denied' }, 403);
+    const route = webhooks.get(url.pathname);
+    if (!route) return c.json({ error: 'Webhook not found' }, 404);
+    return bodyLimit({ maxSize: 2 * 1024 * 1024 })(c, async () => {
+      c.res = await route(c.req.raw);
+    });
+  });
   app.use('/api/*', (c, next) =>
     bodyLimit({
-      maxSize: (c.req.path === '/api/extensions/import' ? 12 : 2) * 1024 * 1024,
+      maxSize: (c.req.path === '/api/extensions/import' ? 12 : c.req.method === 'POST' && /^\/api\/image-assets\/[^/]+$/.test(c.req.path) ? 10 : 2) * 1024 * 1024,
       onError: (c) => c.json({ error: { code: 'BODY_TOO_LARGE', message: '请求体超过上限' } }, 413),
     })(c, next),
   );
@@ -110,6 +123,15 @@ export function transportHttp(options: { token?: string; origins?: string[] } = 
     setup(ctx) {
       host = ctx.host;
       ctx.provide(httpService, {
+        registerWebhook: (prefix, handler) => {
+          ctx.assertActive();
+          if (!/^\/hooks\/[a-z0-9-]+$/.test(prefix) || webhooks.has(prefix))
+            throw Error('非法或重复 webhook');
+          webhooks.set(prefix, handler);
+          return () => {
+            if (webhooks.get(prefix) === handler) webhooks.delete(prefix);
+          };
+        },
         register: (prefix, handler) => {
           ctx.assertActive();
           if (!prefix.startsWith('/api/') || routes.has(prefix))
@@ -123,6 +145,7 @@ export function transportHttp(options: { token?: string; origins?: string[] } = 
       ctx.effect(() => {
         host = undefined;
         routes.clear();
+        webhooks.clear();
       });
     },
   });

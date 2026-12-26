@@ -35,6 +35,14 @@ export const keywordRuleSchema = z
   });
 export const behaviorSchema = z.object({
   enabled: z.boolean().default(false),
+  rateLimit: z
+    .object({
+      enabled: z.boolean().default(false),
+      windowMinutes: z.number().int().min(1).max(10080).default(5),
+      maxMessages: z.number().int().min(1).max(10000).default(10),
+      maxPendingMessages: z.number().int().min(1).max(10000).default(200),
+    })
+    .default({ enabled: false, windowMinutes: 5, maxMessages: 10, maxPendingMessages: 200 }),
   reply: fourReplySchema.default(() => fourReplySchema.parse({})),
   keywordRules: z.array(keywordRuleSchema).max(50).default([]),
   peakSchedule: z

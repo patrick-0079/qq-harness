@@ -1,6 +1,7 @@
 import { systemControlService } from '@qq-harness/domain';
 import { textContent, normalizeToolContent, type ContentPart } from '@qq-harness/contracts';
 import { conversationContext, formatMessages, withTriggerFocus, withReplyBudget } from './context.js';
+import { mentionTrigger } from './mention.js';
 import { z } from 'zod';
 import { redactKnownSecrets } from '@qq-harness/files';
 import { definePlugin } from '@qq-harness/plugin-sdk';
@@ -60,6 +61,9 @@ export const agentBasic = definePlugin({
         template: z.string().optional(),
         rules: z.string().optional(),
         botName: z.string().optional(),
+        mentionTrigger: z
+          .object({ senderId: z.string(), localId: z.number().int(), text: z.string() })
+          .optional(),
       }),
     });
     // 兼容层内部逐扩展执行旧版 5s 超时；外层仍受运行截止时间与取消约束。
@@ -141,14 +145,22 @@ export const agentBasic = definePlugin({
           .filter(
             (message) => selected.has(message.localId) && access.allowed(input.chatKey, message.senderId),
           );
-        const focus = input.triggerId
+        const focusCandidate = input.triggerId
           ? (triggers.find((m) => m.localId === input.triggerId) ??
-            storage
-              .messages(input.chatKey)
-              .find((m) => m.localId === input.triggerId && access.allowed(input.chatKey, m.senderId)))
+            (storage.message
+              ? storage.message(input.chatKey, input.triggerId)
+              : storage.messages(input.chatKey).find((m) => m.localId === input.triggerId)))
           : undefined;
+        const focus =
+          focusCandidate && access.allowed(input.chatKey, focusCandidate.senderId)
+            ? focusCandidate
+            : undefined;
         if (config.get().paused || !settings.online || (!triggers.length && !input.proactive))
           return { skipped: true };
+        // Queued work can lose its allowance before obtaining a runtime slot.
+        // Leave its unread messages intact for the conversation's release timer.
+        if (ctx.use(outboundService).rateLimitStatus?.(input.chatKey).limited)
+          return { skipped: true, rateLimited: true };
         const archive: Archive = {
           id: run.id,
           chatKey: input.chatKey,
@@ -189,6 +201,23 @@ export const agentBasic = definePlugin({
           triggers.map((message) => message.localId),
         );
         const execute = async () => {
+          const stopForRateLimit = () => {
+            if (!ctx.use(outboundService).rateLimitStatus?.(input.chatKey).limited) return false;
+            if (context.sent === 0 && !hasOutboundEffect(storage, run.id, input.chatKey))
+              storage.markRead(
+                input.chatKey,
+                triggers
+                  .filter((m) => !ctx.use(systemControlService).historical(input.chatKey, m.localId))
+                  .map((m) => m.localId),
+                false,
+              );
+            context.stopRequested = true;
+            context.finish = {
+              mode: context.sent > 0 ? 'spoken' : 'silent',
+              reason: '会话发送限流，额度恢复后继续消费堆积消息',
+            };
+            return true;
+          };
           let replyBudget:
             | ReturnType<NonNullable<import('@qq-harness/domain').OutboundService['openReplyBudget']>>
             | undefined;
@@ -250,6 +279,7 @@ export const agentBasic = definePlugin({
                   .filter(Boolean)
                   .join('\n\n'),
                 extra: '',
+                mentionTrigger: settings.memoryMentionRecall ? mentionTrigger(focus, input) : undefined,
                 roleText: personaText ?? settings.persona,
                 template: rawTemplate,
                 rules: settings.personaSelection.rules,
@@ -289,6 +319,7 @@ export const agentBasic = definePlugin({
             for (let round = 0; round < settings.maxRounds + silence.maxNudges; round++) {
               run.assertActive();
               ctx.assertActive();
+              if (stopForRateLimit()) break;
               if (round > 0 && !config.get().paused) {
                 const received = new Set(triggers.map((m) => m.localId));
                 const added = storage
@@ -398,7 +429,11 @@ export const agentBasic = definePlugin({
               for (const call of response.tool_calls) {
                 run.assertActive();
                 const output = await tools.execute(context, call.function.name, call.function.arguments);
-                if (replyBudget?.exceeded()) throw Error('已达到本轮回复消息上限，本轮已终止，禁止自动重试');
+                const rateLimited = stopForRateLimit();
+                if (!rateLimited && replyBudget?.exceeded()) {
+                  archive.stopReason = 'reply_limit';
+                  throw Error('已达到本轮回复消息上限，本轮已终止，禁止自动重试');
+                }
                 const content =
                   output && typeof output === 'object' && 'content' in output ? output.content : undefined;
                 const parts = Array.isArray(content) ? normalizeToolContent(content) : undefined;

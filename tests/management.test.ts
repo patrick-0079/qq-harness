@@ -10,7 +10,6 @@ import {
   storageService,
   modelService,
   adapterService,
-  memoryService,
 } from '@qq-harness/domain';
 import { createApplication } from '../apps/server/src/app.js';
 import { replyDecision } from '../plugins/conversation/src/policy.js';

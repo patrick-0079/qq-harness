@@ -37,6 +37,7 @@ test('会话元数据、模型与记忆间隔覆盖持久化，未保存编辑�
   page.on('dialog', () => {
     throw new Error('不应出现浏览器原生弹窗');
   });
+  await page.locator('.chat-detail .action-menu > summary').click();
   await page.getByRole('button', { name: '重命名', exact: true }).click();
   const rename = page.getByRole('dialog', { name: '重命名会话' });
   await rename.getByRole('textbox', { name: '会话名称' }).fill('管理测试会话');
@@ -92,6 +93,7 @@ test('重命名 React 弹窗保留失败输入，支持取消和键盘关闭', a
     throw new Error('禁止浏览器原生弹窗');
   });
   await page.goto('/chats?chat=group:77700');
+  await page.locator('.chat-detail .action-menu > summary').click();
   await page.getByRole('button', { name: '重命名', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: '重命名会话' });
   await dialog.getByRole('textbox', { name: '会话名称' }).fill('失败后保留');
@@ -110,7 +112,7 @@ test('重命名 React 弹窗保留失败输入，支持取消和键盘关闭', a
   await page.keyboard.press('Escape');
   await expect(dialog).not.toBeVisible();
   await expect(page.getByRole('heading', { name: '管理测试会话' })).toBeVisible();
-  await expect(page.getByRole('button', { name: '重命名', exact: true })).toBeFocused();
+  await expect(page.locator('.chat-detail .action-menu > summary')).toBeFocused();
 });
 
 test('新增会话后立即重命名，写请求必须命中新会话', async ({ page }) => {
@@ -118,6 +120,7 @@ test('新增会话后立即重命名，写请求必须命中新会话', async ({
   await page.getByRole('button', { name: '＋ 添加会话', exact: true }).click();
   await page.getByRole('textbox', { name: '新会话标识' }).fill('group:88887');
   await page.getByRole('button', { name: '打开会话', exact: true }).click();
+  await page.locator('.chat-detail .action-menu > summary').click();
   await page.getByRole('button', { name: '重命名', exact: true }).click();
   const rename = page.getByRole('dialog', { name: '重命名会话' });
   await rename.getByRole('textbox', { name: '会话名称' }).fill('新会话切换验收');

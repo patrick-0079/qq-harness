@@ -2,6 +2,7 @@ import { mediaTools } from '../../../plugins/media-tools/src/index.js';
 import { htmlRenderer } from '../../../plugins/html-renderer/src/index.js';
 import { stickerTools } from '../../../plugins/sticker-tools/src/index.js';
 import { imageStudio } from '../../../plugins/image-studio/src/index.js';
+import { imageGeneration, type ImageGenerationOptions } from '../../../plugins/image-generation/src/index.js';
 import { webTools, createWebTools } from '../../../plugins/web-tools/src/index.js';
 import { mediaRuntime } from '../../../plugins/media-runtime/src/index.js';
 import { runInspector } from '../../../plugins/run-inspector/src/index.js';
@@ -37,7 +38,8 @@ import { v2Skills } from '@qq-harness/v2-skills';
 import { v2Knowledge } from '@qq-harness/v2-knowledge';
 import { v2Promptinject } from '@qq-harness/v2-promptinject';
 import { configService } from '@qq-harness/domain';
-import { snowlumaRuntime, type SnowlumaPluginOptions } from '@qq-harness/snowluma-runtime';
+import { snowlumaRuntime, snowlumaService, type SnowlumaPluginOptions } from '@qq-harness/snowluma-runtime';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { PluginDefinition } from '@qq-harness/plugin-sdk';
 import { containerRuntime, type ContainerOptions } from '@qq-harness/container-runtime';
 import { containerSession } from '@qq-harness/container-session';
@@ -46,6 +48,7 @@ import { containerConsole } from '@qq-harness/container-console';
 import { qqPortable, type QqPortableOptions } from '@qq-harness/qq-portable';
 import { systemControl } from '../../../plugins/system-control/src/index.js';
 import { opsControl } from '../../../plugins/ops-control/src/index.js';
+import { snowlumaStatusCommand } from '../../../plugins/snowluma-status-command/src/index.js';
 
 export interface AppOptions {
   dataDir: string;
@@ -66,6 +69,7 @@ export interface AppOptions {
   allowedChats?: readonly string[];
   containers?: ContainerOptions;
   imageStudio?: { fetch?: Parameters<typeof imageStudio>[1] };
+  imageGeneration?: Omit<ImageGenerationOptions, 'demo'>;
   web?: Parameters<typeof createWebTools>[0];
   media?: Parameters<typeof mediaRuntime>[1];
 }
@@ -87,8 +91,7 @@ export async function createApplication(options: AppOptions) {
           : {}),
       {
         initialConcurrency: options.concurrency,
-        onChange: (cfg) =>
-          runtime.configureRuns(cfg.execution.concurrency, cfg.execution.queueLimit),
+        onChange: (cfg) => runtime.configureRuns(cfg.execution.concurrency, cfg.execution.queueLimit),
       },
     ),
   );
@@ -121,7 +124,26 @@ export async function createApplication(options: AppOptions) {
       allowLaunch: options.demo === false,
       ...options.snowluma,
     }),
-    qqPortable({ allowLaunch: options.demo === false, ...options.qqPortable }),
+    snowlumaStatusCommand,
+    qqPortable({
+      allowLaunch: options.demo === false,
+      beforeAutoStart: async (signal) => {
+        if (config.get().plugins['snowluma-runtime'] === false) return;
+        const snow = runtime.use(snowlumaService),
+          settings = snow.getSettings();
+        if (settings.mode !== 'managed' || !settings.autoStart) return;
+        const deadline = Date.now() + 30000;
+        while (!signal.aborted && Date.now() < deadline) {
+          const status = await snow.status();
+          if (status.webuiReady) return;
+          if (status.recovery?.exhausted || status.recovery?.suspended)
+            throw new Error('SnowLuma 自动启动已暂停，请先恢复 SnowLuma');
+          await delay(500, undefined, { signal });
+        }
+        throw new Error('等待 SnowLuma 就绪超时');
+      },
+      ...options.qqPortable,
+    }),
     containerRuntime({
       allowOperations: options.demo === false,
       ...options.containers,
@@ -132,6 +154,7 @@ export async function createApplication(options: AppOptions) {
     options.memoryIndex ?? memoryIndexLexical,
     agentMemory,
     imageStudio(options.dataDir, options.imageStudio?.fetch),
+    imageGeneration(options.dataDir, { demo: options.demo !== false, ...options.imageGeneration }),
     reminders(options.dataDir),
     commandDirect,
     opsControl,

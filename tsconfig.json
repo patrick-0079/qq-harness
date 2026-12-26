@@ -14,6 +14,6 @@
     "noEmit": true,
     "types": ["node", "vite/client"]
   },
-  "include": ["apps", "packages", "plugins", "tests", "*.ts"],
+  "include": ["apps", "packages", "plugins", "tests", "tools", "*.ts"],
   "exclude": ["node_modules", "dist", "var"]
 }

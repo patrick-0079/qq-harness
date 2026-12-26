@@ -4,7 +4,12 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { definePlugin } from '@qq-harness/plugin-sdk';
-import { operationsSettingsSchema, type IncomingMessage } from '@qq-harness/contracts';
+import {
+  operationsSettingsSchema,
+  memoryMonitorSettingsSchema,
+  type Archive,
+  type IncomingMessage,
+} from '@qq-harness/contracts';
 import {
   configService,
   storageService,
@@ -17,7 +22,38 @@ import {
   networkProxyService,
 } from '@qq-harness/domain';
 import { redactConfigTree, restoreMaskedSecrets, redactKnownSecrets, publicFetch } from '@qq-harness/files';
-import { createBalanceQuery, normalizeChannel, type BalanceResult } from './balance.js';
+import {
+  createBalanceQuery,
+  configuredBalanceChannels,
+  normalizeChannel,
+  type BalanceResult,
+} from './balance.js';
+import { registerAlerts } from './alerts.js';
+import { commandCodeCredential } from './credentials.js';
+import { registerMemoryMonitor } from './memory-monitor.js';
+import { quotaLines } from './quota.js';
+
+function expectedStop(archive: Pick<Archive, 'mode' | 'reason' | 'stopReason'>): Archive['stopReason'] {
+  if (archive.stopReason === 'reply_limit' || archive.stopReason === 'memory_evidence') return archive.stopReason;
+  // Older archives only store the original stop message.
+  if (
+    (!archive.mode || archive.mode === 'agent.basic') &&
+    archive.reason === '已达到本轮回复消息上限，本轮已终止，禁止自动重试'
+  )
+    return 'reply_limit';
+  if (
+    archive.mode === 'memory.agent' &&
+    [
+      '来源不包含获准读取的原始用户纯文本',
+      '缺少可核验的原始用户纯文本证据',
+      '中长期记忆需要至少两条独立原始文本证据，单次表达请保留短期或defer',
+      '长期记忆需要跨日重复支持且重要度至少0.65，不能机械升级',
+      '通用个人记忆需要群聊本人明确的非敏感来源',
+      '新增通用人物事实必须有本人第一人称明确表达；转述和推断应留在群内或defer',
+    ].includes(archive.reason ?? '')
+  )
+    return 'memory_evidence';
+}
 
 export const opsControl = definePlugin({
   id: 'ops-control',
@@ -37,6 +73,8 @@ export const opsControl = definePlugin({
       storage = ctx.use(storageService),
       control = ctx.use(systemControlService),
       outbound = ctx.use(outboundService);
+    const alerts = registerAlerts(ctx);
+    const memoryMonitor = registerMemoryMonitor(ctx);
     const api = new Hono(),
       balance = createBalanceQuery(((input, init) => {
         const url = String(input),
@@ -61,6 +99,7 @@ export const opsControl = definePlugin({
       return redactConfigTree({
         ...s,
         opencodeGoKey: s.opencodeGoKey ? '******' : '',
+        commandCodeKey: s.commandCodeKey ? '******' : '',
         deepseekKey: s.deepseekKey ? '******' : '',
         glmKey: s.glmKey ? '******' : '',
       });
@@ -75,6 +114,20 @@ export const opsControl = definePlugin({
           return { phase: plugins.find((p) => p.id === id)?.status ?? 'unavailable' };
         }
       };
+      const recentProblems = (
+        storage.recentArchiveFailures?.(10) ??
+        storage
+          .archives()
+          .filter((a) => a.status === 'failed')
+          .sort((a, b) => b.endedAt - a.endedAt)
+          .slice(0, 10)
+      ).map((a) => ({
+        id: a.id,
+        mode: a.mode,
+        at: a.endedAt,
+        status: a.status,
+        stopReason: expectedStop(a),
+      }));
       return Promise.all([
         processState('qq-portable', 'harness.qq-portable'),
         processState('snowluma-runtime', 'harness.snowluma'),
@@ -95,12 +148,8 @@ export const opsControl = definePlugin({
           active: plugins.some((p) => p.id === 'agent-memory' && p.status === 'active'),
           running: runs.filter((r) => r.mode === 'memory.agent' && r.status === 'running').length,
         },
-        recentFailures: storage
-          .archives()
-          .filter((a) => a.status === 'failed')
-          .sort((a, b) => b.endedAt - a.endedAt)
-          .slice(0, 10)
-          .map((a) => ({ id: a.id, mode: a.mode, at: a.endedAt, status: a.status })),
+        recentFailures: recentProblems.filter((a) => !a.stopReason),
+        recentStops: recentProblems.filter((a) => a.stopReason),
       }));
     };
     const resources = async () => {
@@ -126,8 +175,8 @@ export const opsControl = definePlugin({
       };
     };
     const usage = () => {
-      const all = storage.archives(),
-        now = Date.now();
+      const now = Date.now(),
+        all = storage.archiveUsageRows?.(now - 30 * 86400000) ?? storage.archives();
       return {
         at: now,
         source: '本地运行归档；费用缺少计价或币种不一致时不估算',
@@ -168,8 +217,12 @@ export const opsControl = definePlugin({
         >,
       };
     };
+    const balanceSettings = () => {
+      const snapshot = config.get();
+      return { ...snapshot.operations, commandCodeKey: commandCodeCredential(snapshot) };
+    };
     const balances = async (channel: string) => {
-      const result = await balance(config.get().operations, channel, ctx.signal);
+      const result = await balance(balanceSettings(), channel, ctx.signal);
       for (const item of result.filter((i) => !['ok', 'unconfigured'].includes(i.status)))
         control.log({
           source: 'operations',
@@ -193,22 +246,49 @@ export const opsControl = definePlugin({
     );
     api.get('/api/operations/status', async (c) => c.json(await summary()));
     api.get('/api/operations/resources', async (c) => c.json(await resources()));
+    const memoryHours = z.coerce
+      .number()
+      .pipe(z.union([z.literal(1), z.literal(6), z.literal(24), z.literal(72)]));
+    api.get('/api/operations/memory', (c) =>
+      c.json(memoryMonitor.history(memoryHours.parse(c.req.query('hours') ?? 6))),
+    );
+    api.get('/api/operations/memory/export', (c) => {
+      c.header('Content-Disposition', 'attachment; filename="qq-harness-memory.json"');
+      return c.json(memoryMonitor.history(memoryHours.parse(c.req.query('hours') ?? 72), true));
+    });
     api.get('/api/operations/usage', (c) => c.json(usage()));
+    api.get('/api/operations/balance-channels', (c) =>
+      c.json({ channels: configuredBalanceChannels(balanceSettings()) }),
+    );
     api.post('/api/operations/balances', async (c) => {
       const value = z
         .object({ channel: z.string().default('all') })
         .strict()
         .parse(await c.req.json());
-      return c.json({ items: await balances(value.channel) });
+      return c.json({ items: await balances(value.channel), serverNow: Date.now() });
     });
     api.get('/api/operations/logs', (c) => c.json({ items: control.logs().slice().reverse() }));
+    api.get('/api/operations/alerts', (c) => c.json({ items: alerts.list() }));
     api.get('/api/operations/settings', (c) => c.json(publicSettings()));
     api.patch('/api/operations/settings', async (c) => {
       const input = z.record(z.string(), z.unknown()).parse(await c.req.json());
-      const parsed = operationsSettingsSchema.partial().strict().parse(input);
+      const parsed = operationsSettingsSchema
+        .omit({ memoryMonitor: true })
+        .partial()
+        .extend({ memoryMonitor: memoryMonitorSettingsSchema.partial().optional() })
+        .strict()
+        .parse(input);
       // Zod applies field defaults even under partial(). PATCH must retain all
       // omitted fields, particularly credentials and the authorization list.
       const patch = Object.fromEntries(Object.entries(parsed).filter(([key]) => Object.hasOwn(input, key)));
+      if (patch.memoryMonitor) {
+        const submitted = input.memoryMonitor as Record<string, unknown>;
+        patch.memoryMonitor = Object.fromEntries(
+          Object.entries(patch.memoryMonitor).filter(([key]) => Object.hasOwn(submitted, key)),
+        );
+      }
+      const nextAlerts = { ...config.get().operations.alerts, ...((patch.alerts as object) ?? {}) };
+      if (nextAlerts.enabled && !nextAlerts.ownerId) throw Error('开启报警前请填写主人 QQ');
       config.patch({ operations: restoreMaskedSecrets(patch, config.get().operations) });
       control.log({
         source: 'web',
@@ -255,7 +335,7 @@ export const opsControl = definePlugin({
       }
     };
     const help =
-      '运维指令：/ctrl 状态｜下线 [原因]｜上线｜系统｜诊断｜用量｜余额 [opencode-go/deepseek/glm/mimo]｜帮助。下线时记忆维护继续，上线跳过历史积压。';
+      '运维指令：/ctrl 状态｜下线 [原因]｜上线｜系统｜诊断｜用量｜余额 [opencode-go/commandcode/deepseek/glm/mimo]｜帮助。下线时记忆维护继续，上线跳过历史积压。';
     const handle = async (message: IncomingMessage) => {
       if (!control.authorized(message)) throw Error('运维指令未获授权');
       const key = `${message.chatKey}:${message.id}`;
@@ -299,7 +379,7 @@ export const opsControl = definePlugin({
           text = '系统已上线，历史积压已跳过。';
         } else if (['状态', 'status', '诊断'].includes(command) && !args.length) {
           const s = await summary();
-          text = `系统：${s.presence.state === 'online' ? '在线' : '下线'}\nOneBot：${s.adapter.connected ? '已连接' : '未连接'}\n插件：${s.plugins.active} 正常，${s.plugins.failed.length} 失败\n任务：${s.tasks.running} 执行，${s.tasks.queued} 排队\n记忆 Agent：${s.memory.active ? '可用' : '不可用'}\n近期失败：${s.recentFailures.length} 项${word === '诊断' ? `\n失败插件：${s.plugins.failed.map((p) => p.id).join('、') || '无'}` : ''}`;
+          text = `系统：${s.presence.state === 'online' ? '在线' : '下线'}\nOneBot：${s.adapter.connected ? '已连接' : '未连接'}\n插件：${s.plugins.active} 正常，${s.plugins.failed.length} 失败\n任务：${s.tasks.running} 执行，${s.tasks.queued} 排队\n记忆 Agent：${s.memory.active ? '可用' : '不可用'}\n近期失败：${s.recentFailures.length} 项\n近期规则终止：${s.recentStops.length} 项${word === '诊断' ? `\n失败插件：${s.plugins.failed.map((p) => p.id).join('、') || '无'}` : ''}`;
         } else if (['系统', 'system'].includes(command) && !args.length) {
           const s = await resources();
           text = `CPU：${s.cpuPercent.toFixed(1)}%（${s.cores} 核）\n主机内存：${(s.memoryUsed / 2 ** 30).toFixed(2)}/${(s.memoryTotal / 2 ** 30).toFixed(2)} GB\n后端内存：${(s.processMemory / 2 ** 20).toFixed(0)} MB\n后端运行：${Math.floor(s.uptimeSeconds / 60)} 分钟`;
@@ -316,7 +396,13 @@ export const opsControl = definePlugin({
         } else if (['余额', 'balance'].includes(command) && args.length <= 1) {
           const results = await balances(normalizeChannel(args[0] ?? 'all'));
           failed = results.some((r) => !['ok', 'unconfigured'].includes(r.status));
-          text = results.map((r) => `${r.channel}（${r.status}）\n${r.lines.join('\n')}`).join('\n\n');
+          text =
+            results
+              .map(
+                (r) =>
+                  `${r.channel}（${r.status}）\n${(r.windows ? quotaLines(r.windows, Date.now()) : r.lines).join('\n')}`,
+              )
+              .join('\n\n') || '尚未配置渠道凭据';
         } else text = help;
         control.log({
           source: 'private',

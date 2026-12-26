@@ -63,7 +63,8 @@ test('内置提示词只读可复制，操作留有间距，导入使用样式�
   await expect(page.getByRole('button', { name: /选择.*文件/ }).first()).toBeVisible();
 });
 
-test('936×524会话可收起列表并展开运行区，刷新保留会话列表状态', async ({ page }) => {
+test('936×524会话可收起目录，刷新保留目录状态，运行列表无需覆盖层', async ({ page, request }) => {
+  await request.post('/api/plugins/run-inspector/enabled', { data: { enabled: true } });
   await page.setViewportSize({ width: 936, height: 524 });
   await page.goto('/chats');
   const detail = page.locator('.chat-detail');
@@ -74,11 +75,11 @@ test('936×524会话可收起列表并展开运行区，刷新保留会话列表
   expect(after - before).toBeGreaterThan(180);
   await page.reload();
   await expect(page.getByRole('button', { name: '展开会话列表', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: '展开查看', exact: true }).click();
-  const bounds = (await page.locator('.records-expanded').boundingBox())!;
-  expect(bounds.width).toBeGreaterThan(850);
-  expect(bounds.height).toBeGreaterThan(420);
-  await page.screenshot({ path: 'test-results/chat-records-expanded-936.png' });
-  await page.getByRole('button', { name: '退出展开', exact: true }).click();
+  await expect(page.locator('.records-browser')).toBeVisible();
+  await expect(page.getByRole('button', { name: '展开查看', exact: true })).toHaveCount(0);
+  const bounds = (await page.locator('.records-browser').boundingBox())!;
+  expect(bounds.width).toBeGreaterThan(after - 40);
+  expect(bounds.x + bounds.width).toBeLessThanOrEqual(936);
+  await page.screenshot({ path: 'test-results/chat-records-compact-936.png' });
   await expect(page.locator('.records-expanded')).toHaveCount(0);
 });

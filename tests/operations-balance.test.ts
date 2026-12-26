@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from 'vitest';
-import { operationsSettingsSchema } from '@qq-harness/contracts';
+import { configSchema, operationsSettingsSchema } from '@qq-harness/contracts';
 import { createBalanceQuery, normalizeChannel } from '../plugins/ops-control/src/balance.js';
+import { commandCodeCredential } from '../plugins/ops-control/src/credentials.js';
 
 afterEach(() => vi.useRealTimers());
 const settings = operationsSettingsSchema.parse({ opencodeGoKey: 'fixture-secret' });
@@ -21,11 +22,7 @@ test('连接中断后仅重试一次，成功后缓存；密钥及底层异常�
   const result = await query(settings, 'go', signal());
   expect(result[0]).toMatchObject({
     status: 'ok',
-    lines: [
-      expect.stringContaining('已用 0.0%'),
-      expect.stringContaining('已用 20.0%'),
-      expect.stringContaining('已用 50.0%'),
-    ],
+    lines: ['5 小时：剩余 100.0%', '周：剩余 80.0%', '月：剩余 50.0%'],
   });
   expect(JSON.stringify(result)).not.toContain('fixture-secret');
   expect(await query(settings, 'opencode-go', signal())).toEqual(result);
@@ -125,9 +122,80 @@ test('整个重试共享超时，取消不重试也不缓存', async () => {
 test('渠道别名、空白凭据和未配置渠道不触发请求', async () => {
   expect(normalizeChannel(' OPENCODE ')).toBe('opencode-go');
   expect(normalizeChannel('全部')).toBe('all');
+  for (const alias of ['commandcode', 'commondcode', ' COMMAND-CODE ', 'command code', 'CC'])
+    expect(normalizeChannel(alias)).toBe('commandcode');
   const fetcher = vi.fn<typeof fetch>();
   const result = await createBalanceQuery(fetcher)({ ...settings, opencodeGoKey: '  ' }, 'all', signal());
-  expect(result).toHaveLength(4);
-  expect(result.every((r) => r.status === 'unconfigured')).toBe(true);
+  expect(result).toEqual([]);
+  expect(await createBalanceQuery(fetcher)({ ...settings, opencodeGoKey: '' }, 'go', signal())).toEqual([]);
   expect(fetcher).not.toHaveBeenCalled();
+});
+
+const commandCodeProvider = (id: string, apiKey: string, baseUrl = 'https://api.commandcode.ai/v1') => ({
+  id,
+  name: id,
+  baseUrl,
+  apiKey,
+});
+test('Command Code 复用明确账户优先，重复凭据视为同账户，多个未选账户不会猜测', () => {
+  const select = (input: unknown) => commandCodeCredential(configSchema.parse(input));
+  const providers = [
+    commandCodeProvider('commandcode', 'named-key'),
+    commandCodeProvider('custom', 'selected-key'),
+  ];
+  expect(select({ operations: { commandCodeKey: ' explicit-key ' }, providers })).toBe('explicit-key');
+  expect(select({ defaults: { modelSelection: { providerId: 'custom' } }, providers })).toBe('selected-key');
+  expect(select({ operations: { commandCodeKey: ' ' }, providers })).toBe('named-key');
+  for (const id of ['commandcode', 'commondcode', 'command-code'])
+    expect(
+      select({
+        providers: [commandCodeProvider(id, 'named-key'), commandCodeProvider('other', 'other-key')],
+      }),
+    ).toBe('named-key');
+  expect(
+    select({
+      providers: [commandCodeProvider('custom-a', 'same-key'), commandCodeProvider('custom-b', 'same-key')],
+    }),
+  ).toBe('same-key');
+  expect(
+    select({
+      providers: [
+        commandCodeProvider('custom-a', 'first-key'),
+        commandCodeProvider('custom-b', 'second-key'),
+      ],
+    }),
+  ).toBe('');
+  expect(
+    select({
+      providers: [
+        commandCodeProvider('commandcode', 'first-key'),
+        commandCodeProvider('commondcode', 'second-key'),
+      ],
+    }),
+  ).toBe('');
+  expect(select({ model: { baseUrl: 'https://api.commandcode.ai/v1', apiKey: 'legacy-key' } })).toBe(
+    'legacy-key',
+  );
+  expect(
+    select({
+      model: { baseUrl: 'https://api.commandcode.ai/v1', apiKey: 'legacy-key' },
+      providers: [commandCodeProvider('custom', 'other-key')],
+    }),
+  ).toBe('');
+});
+
+test.each([
+  'http://api.commandcode.ai/v1',
+  'https://api.commandcode.ai.attacker.invalid/v1',
+  'https://sub.api.commandcode.ai/v1',
+  'https://api.commandcode.ai:444/v1',
+  'https://user:password@api.commandcode.ai/v1',
+  'https://api.commandcode.ai@attacker.invalid/v1',
+])('Command Code 不复用非可信来源 %s 的凭据', (baseUrl) => {
+  const config = configSchema.parse({
+    defaults: { modelSelection: { providerId: 'commandcode' } },
+    providers: [commandCodeProvider('commandcode', 'must-not-reuse', baseUrl)],
+    model: { baseUrl, apiKey: 'must-not-reuse-legacy' },
+  });
+  expect(commandCodeCredential(config)).toBe('');
 });

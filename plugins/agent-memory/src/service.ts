@@ -15,6 +15,7 @@ import type {
   StorageService,
   IndexableMemory,
 } from '@qq-harness/domain';
+import { memoryEvidenceText } from '@qq-harness/domain';
 
 const DAY = 86_400_000;
 export const factId = (record: Pick<MemoryRecord, 'scope' | 'chatKey' | 'personId' | 'key'>) =>
@@ -26,7 +27,8 @@ export const sourceId = (source: MemoryRecord['sources'][number]) =>
 const tierRank = { short: 3, medium: 2, long: 1 };
 export const retained = (record: MemoryRecord, now = Date.now()) =>
   record.status === 'active' &&
-  (record.expiresAt === null || record.expiresAt > now || record.consolidatedAt === undefined);
+  record.qualityReview?.status !== 'quarantined' &&
+  (record.expiresAt === null || record.expiresAt > now);
 const sensitivePattern =
   /住址|地址|身份证|手机号|病|诊断|治疗|工资|收入|银行卡|债务|恋爱|婚姻|家属|家庭关系/u;
 export const indexable = (record: MemoryRecord): IndexableMemory => ({
@@ -40,10 +42,6 @@ export const indexable = (record: MemoryRecord): IndexableMemory => ({
   visibility: record.visibility,
   sensitive: record.sensitive,
 });
-const legacyId = (chatKey: string) => {
-  const hex = createHash('sha256').update(`legacy:${chatKey}`).digest('hex');
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
-};
 const lexical = (query: string, text: string) => {
   const q = query.toLowerCase().trim();
   const value = text.toLowerCase();
@@ -65,6 +63,8 @@ export function createMemoryService(deps: {
   consolidate?: MemoryService['consolidate'];
 }): MemoryService {
   const { repo, index, storage, access, config } = deps;
+  const recentPeople = (chatKey: string, limit: number, since: number) =>
+    storage.recentSenders?.(chatKey, limit, since) ?? storage.recent(chatKey, limit, since).map(message => message.senderId);
   const checkChat = (chatKey: string) => {
     chatKeySchema.parse(chatKey);
     access.assert(chatKey);
@@ -72,9 +72,10 @@ export function createMemoryService(deps: {
   const hasPerson = (chatKey: string, personId: string) =>
     chatKey === `private:${personId}` ||
     storage.hasSender(chatKey, personId) ||
-    repo.records().some((r) => r.chatKey === chatKey && r.scope === 'chat_person' && r.personId === personId);
+    (repo.recordedPeople?.(chatKey) ?? repo.records()
+      .filter(r => r.chatKey === chatKey && r.scope === 'chat_person' && r.personId).map(r => r.personId!)).includes(personId);
   const recordedPeople = (chatKey: string) =>
-    repo
+    repo.recordedPeople?.(chatKey) ?? repo
       .records()
       .filter((r) => r.chatKey === chatKey && r.scope === 'chat_person' && r.personId)
       .map((r) => r.personId!);
@@ -109,13 +110,15 @@ export function createMemoryService(deps: {
     const sequence = repo.latestIndexSequence();
     if (sequence !== headSequence) {
       heads.clear();
-      for (const item of repo.records()) {
-        const key = item.factId ?? factId(item),
-          version = item.factVersion ?? 1,
+      for (const item of repo.factHeads?.() ?? repo.records().map(item => ({
+        factId: item.factId ?? factId(item), version: item.factVersion ?? 1, deleted: item.status === 'deleted',
+      }))) {
+        const key = item.factId,
+          version = item.version,
           prior = heads.get(key);
         if (!prior || version > prior.version)
-          heads.set(key, { version, deleted: item.status === 'deleted' });
-        else if (version === prior.version && item.status === 'deleted') prior.deleted = true;
+          heads.set(key, { version, deleted: item.deleted });
+        else if (version === prior.version && item.deleted) prior.deleted = true;
       }
       headSequence = sequence;
     }
@@ -133,59 +136,11 @@ export function createMemoryService(deps: {
       record.sources.every((source) => access.allowed(source.chatKey, source.senderId))
     );
   };
-  const legacy = (chatKey: string): void => {
-    if (storage.state('memory-legacy', chatKey)) return;
-    const text = storage.memory(chatKey);
-    if (!text) return;
-    if (
-      repo
-        .records()
-        .some((r) => r.chatKey === chatKey && (r.key === 'legacy-text' || r.key.startsWith('legacy-text:')))
-    ) {
-      storage.setState('memory-legacy', chatKey, true);
-      return;
-    }
-    for (let offset = 0; offset < text.length; offset += 4000) {
-      const key =
-        text.length <= 4000 ? 'legacy-text' : `legacy-text:${String(offset / 4000 + 1).padStart(4, '0')}`;
-      const id = legacyId(offset === 0 ? chatKey : `${chatKey}/${offset}`);
-      if (repo.record(id)) continue;
-      repo.saveRecord(
-        {
-          id,
-          scope: 'chat',
-          tier: 'short',
-          chatKey,
-          personId: null,
-          key,
-          text: text.slice(offset, offset + 4000),
-          visibility: 'chat_only',
-          sensitive: false,
-          confidence: 0.7,
-          importance: 0.5,
-          pinned: false,
-          sources: [],
-          origin: 'admin',
-          status: 'active',
-          revision: 1,
-          createdAt: 0,
-          updatedAt: 0,
-          lastConfirmedAt: 0,
-          expiresAt: Date.now() + config.effective(chatKey).memory.shortRetentionMs,
-          factId: factId({ scope: 'chat', chatKey, personId: null, key }),
-          factVersion: 1,
-        },
-        0,
-      );
-    }
-    storage.setState('memory-legacy', chatKey, true);
-    deps.onChanged();
-  };
   const list = (chatKey: string, personId?: string) => {
     checkChat(chatKey);
     // Legacy import belongs to startup migration, never to GET/query paths.
     if (personId && !hasPerson(chatKey, personId)) throw new Error('此人不属于当前会话');
-    const people = new Set(personId ? [personId] : storage.recent(chatKey, 100, 0).map((m) => m.senderId));
+    const people = new Set(personId ? [personId] : recentPeople(chatKey, 100, 0));
     if (!personId) for (const person of recordedPeople(chatKey)) people.add(person);
     if (chatKey.startsWith('private:')) people.add(chatKey.slice(8));
     const records = repo
@@ -198,6 +153,8 @@ export function createMemoryService(deps: {
     validRecord(record);
     if (record.chatKey && record.status === 'active') checkChat(record.chatKey);
     const prior = repo.record(record.id);
+    if (record.qualityReview?.status === 'approved' && (!prior || prior.text !== record.text ||
+      JSON.stringify(prior.sources) !== JSON.stringify(record.sources))) record.qualityReview = undefined;
     const existing = new Set(prior?.sources.map(sourceId) ?? []);
     for (const source of record.sources)
       if (!existing.has(sourceId(source))) {
@@ -211,10 +168,12 @@ export function createMemoryService(deps: {
             throw new Error('记忆来源笔记修订不存在');
           continue;
         }
-        const message = storage
-          .messages(source.chatKey)
-          .find((item) => item.localId === source.localId && !item.self);
-        if (!message || message.senderId !== source.senderId) throw new Error('记忆来源消息不存在');
+        const message = storage.messageText
+          ? storage.messageText(source.chatKey, source.localId!)
+          : storage.messages(source.chatKey).find((item) => item.localId === source.localId);
+        if (!message || message.self || message.senderId !== source.senderId) throw new Error('记忆来源消息不存在');
+        if ((record.origin === 'automatic' || record.origin === 'agent') && !memoryEvidenceText(message))
+          throw new Error('自动记忆必须有用户原始纯文本来源');
       }
     const result = repo.saveRecord(record, expectedRevision);
     if (
@@ -226,7 +185,6 @@ export function createMemoryService(deps: {
     deps.onChanged();
     return result;
   };
-  const expire = () => repo.expireNotes(Date.now());
   const drafts = (chatKey: string) => {
     checkChat(chatKey);
     return structuredClone((storage.state('memory-drafts', chatKey) ?? []) as MemoryDraft[]);
@@ -259,10 +217,13 @@ export function createMemoryService(deps: {
   const publish: MemoryService['publish'] = (id, patch, expectedRevision) => {
     const prior = repo.record(id);
     if (!prior) throw new Error('记忆不存在');
+    const changedEvidence = (patch.text !== undefined && patch.text !== prior.text) ||
+      (patch.sources !== undefined && JSON.stringify(patch.sources) !== JSON.stringify(prior.sources));
     return save(
       {
         ...prior,
         ...patch,
+        ...(changedEvidence ? { consolidatedAt: undefined } : {}),
         id: prior.id,
         revision: prior.revision + 1,
         createdAt: prior.createdAt,
@@ -359,6 +320,12 @@ export function createMemoryService(deps: {
           draft.publishedAt = already.createdAt;
           continue;
         }
+        if (prior && (!retained(prior) || !currentFact(prior))) {
+          draft.status = 'cancelled';
+          draft.error = '关联记忆已过期或失效，旧草稿不能重新发布';
+          draft.revision++;
+          continue;
+        }
         if (!prior || prior.revision !== draft.expectedRevision || !currentFact(prior)) {
           draft.status = 'conflict';
           draft.error = '记忆版本冲突，请基于当前版本重新编辑';
@@ -394,7 +361,7 @@ export function createMemoryService(deps: {
       // Legacy import belongs to startup migration, never to GET/query paths.
       if (personId && !hasPerson(chatKey, personId)) throw new Error('此人不属于当前会话');
       const people = new Set(
-        personId ? [personId] : storage.recent(chatKey, 30, Date.now() - 2 * DAY).map((m) => m.senderId),
+        personId ? [personId] : recentPeople(chatKey, 30, Date.now() - 2 * DAY),
       );
       if (!personId) for (const person of recordedPeople(chatKey)) people.add(person);
       if (chatKey.startsWith('private:')) people.add(chatKey.slice(8));
@@ -455,7 +422,7 @@ export function createMemoryService(deps: {
             0.05 * scopeFit;
           return { record, score };
         })
-        .sort((a, b) => tierRank[b.record.tier] - tierRank[a.record.tier] || b.score - a.score)
+        .sort((a, b) => b.score - a.score || b.record.lastConfirmedAt - a.record.lastConfirmedAt)
         .filter(
           (item, position, all) =>
             all.findIndex(
@@ -532,7 +499,7 @@ export function createMemoryService(deps: {
     notes: (chatKey, includeArchived = false) => {
       checkChat(chatKey);
       // Expiration is maintenance work, not a read side effect.
-      return repo.notes(chatKey, includeArchived);
+      return repo.notes(chatKey, includeArchived).filter(note => includeArchived || note.expiresAt > Date.now());
     },
     noteHistory: (chatKey, id) => {
       checkChat(chatKey);
@@ -549,6 +516,7 @@ export function createMemoryService(deps: {
           id: randomUUID(),
           chatKey,
           text,
+          authoredBy: 'agent',
           important: false,
           promotion: 'pending',
           sourceIds,
@@ -598,7 +566,7 @@ export function createMemoryService(deps: {
       checkChat(chatKey);
       const record = repo.record(id);
       if (!record) throw new Error('记忆不存在');
-      const people = new Set(storage.recent(chatKey, 100, 0).map((message) => message.senderId));
+      const people = new Set(recentPeople(chatKey, 100, 0));
       for (const person of recordedPeople(chatKey)) people.add(person);
       if (chatKey.startsWith('private:')) people.add(chatKey.slice(8));
       if (
@@ -616,6 +584,10 @@ export function createMemoryService(deps: {
         .records()
         .filter((r) => (r.factId ?? factId(r)) === key)
         .flatMap((r) => repo.history(r.id))
+        .filter(({ record: r }) => r.scope === 'person'
+          ? !!r.personId && people.has(r.personId) && !r.sensitive && r.visibility === 'cross_chat' &&
+            r.sources.every(source => access.allowed(source.chatKey, source.senderId))
+          : r.chatKey === chatKey)
         .sort((a, b) => b.changedAt - a.changedAt);
     },
     indexStatus: () => ({

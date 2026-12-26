@@ -72,6 +72,52 @@ async function fixture() {
       app.app.request('http://127.0.0.1/api/archives/' + id + '/retry', { method: 'POST' }),
   };
 }
+test('同一运行并发发送的成功和未知结果都应保留，不能覆盖另一条审计', async () => {
+  const f = await fixture();
+  const outbound = f.runtime.use(outboundService);
+  const { run } = f.context;
+  let ready!: () => void;
+  let complete!: (value: { id: string }) => void;
+  const started = new Promise<void>((resolve) => {
+    ready = resolve;
+  });
+  const first = new Promise<{ id: string }>((resolve) => {
+    complete = resolve;
+  });
+  const send = vi
+    .spyOn(f.adapter, 'send')
+    .mockImplementationOnce(() => {
+      ready();
+      return first;
+    })
+    .mockRejectedValueOnce(new Error('disconnected'));
+  const pending = outbound.send(run, 'group:1', '慢');
+  await started;
+  await expect(outbound.send(run, 'group:2', '快')).rejects.toThrow('发送结果未知');
+  complete({ id: '1' });
+  await pending;
+  expect(f.storage.state('outbound-attempts', run.id)).toMatchObject([
+    { chatKey: 'group:1', status: 'delivered' },
+    { chatKey: 'group:2', status: 'unknown' },
+  ]);
+  await expect(outbound.send(run, 'group:2', '快')).rejects.toThrow('不能直接重发');
+  expect(send).toHaveBeenCalledTimes(2);
+});
+
+test.each([false, true])('硬拆分保留相同片段、Unicode 和整条重试去重（富文本 %s）', async (rich) => {
+  const f = await fixture();
+  f.config.patch({ send: { hardSplitAt: 2, dedupeMs: 15000 } });
+  const outbound = f.runtime.use(outboundService);
+  const text = '甲🌙甲🌙乙';
+  const send = () =>
+    rich
+      ? outbound.sendPayload(f.context.run, 'group:1', text, { segments: [{ type: 'text', data: { text } }] })
+      : outbound.send(f.context.run, 'group:1', text);
+  expect((await send()).sentCount).toBe(3);
+  expect((await send()).duplicate).toBe(true);
+  expect(f.storage.messages('group:1').map((m) => m.text)).toEqual(['甲🌙', '甲🌙', '乙']);
+});
+
 test('部分发送状态未知时不建议重发；同一运行重复发送被阻止，审计脱敏且确认的下一条正常发送', async () => {
   const f = await fixture(),
     original = f.adapter.send.bind(f.adapter),

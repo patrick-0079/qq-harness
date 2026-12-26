@@ -3,7 +3,7 @@ import path from 'node:path';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { definePlugin } from '@qq-harness/plugin-sdk';
 import { chatKeySchema, incomingSchema, type Archive, type StoredMessage } from '@qq-harness/contracts';
-import { storageService, memoryRepository } from '@qq-harness/domain';
+import { storageService, memoryRepository, memoryTextMessage } from '@qq-harness/domain';
 import { fileMemoryRepository } from './memory.js';
 import { appendJsonl, readJson, readJsonl, writeJsonAtomic } from '@qq-harness/files';
 
@@ -25,9 +25,19 @@ export function storageFile(dataDir: string) {
         if (cache.has(key)) return cache.get(key)!;
         let list: StoredMessage[] = [];
         for (const raw of readJsonl(filename(key))) {
-          const event = raw as { t: string; message?: StoredMessage; ids?: number[]; read?: boolean;localId?:number;patch?:{text?:string;metadata?:Record<string,unknown>} };
+          const event = raw as {
+            t: string;
+            message?: StoredMessage;
+            ids?: number[];
+            read?: boolean;
+            localId?: number;
+            patch?: { text?: string; metadata?: Record<string, unknown> };
+          };
           if (event.t === 'm' && event.message) list.push(event.message);
-          if(event.t==='update')list=list.map(message=>message.localId===event.localId?{...message,...event.patch}:message);
+          if (event.t === 'update')
+            list = list.map((message) =>
+              message.localId === event.localId ? { ...message, ...event.patch } : message,
+            );
           if (event.t === 'read') {
             const ids = new Set(event.ids);
             list = list.map((message) =>
@@ -41,11 +51,29 @@ export function storageFile(dataDir: string) {
       const archiveDir = path.join(dataDir, 'sessions', 'archive');
       fs.mkdirSync(archiveDir, { recursive: true });
       ctx.provide(storageService, {
-        updateMessage:(key,localId,patch)=>{
-          ctx.assertActive();const list=messages(key),old=list.find(m=>m.localId===localId);if(!old)throw new Error('消息不存在或不属于当前会话');
-          const message={...old,...incomingSchema.parse({...old,...patch}),localId:old.localId,self:old.self,read:old.read};
-          appendJsonl(filename(key),{t:'update',localId,patch:{text:message.text,metadata:message.metadata}});
-          cache.set(key,list.map(m=>m.localId===localId?message:m));ctx.host.publish('messages.changed',{chatKey:key});return structuredClone(message);
+        updateMessage: (key, localId, patch) => {
+          ctx.assertActive();
+          const list = messages(key),
+            old = list.find((m) => m.localId === localId);
+          if (!old) throw new Error('消息不存在或不属于当前会话');
+          const message = {
+            ...old,
+            ...incomingSchema.parse({ ...old, ...patch }),
+            localId: old.localId,
+            self: old.self,
+            read: old.read,
+          };
+          appendJsonl(filename(key), {
+            t: 'update',
+            localId,
+            patch: { text: message.text, metadata: message.metadata },
+          });
+          cache.set(
+            key,
+            list.map((m) => (m.localId === localId ? message : m)),
+          );
+          ctx.host.publish('messages.changed', { chatKey: key });
+          return structuredClone(message);
         },
         append: (input, self = false) => {
           ctx.assertActive();
@@ -66,6 +94,64 @@ export function storageFile(dataDir: string) {
           return structuredClone(message);
         },
         messages: (key) => structuredClone(messages(key)),
+        messageBySourceId: (key, id) => structuredClone(messages(key).find((message) => message.id === id)),
+        messageExists: (key, sourceId, self = false) =>
+          messages(key).some((message) => message.id === sourceId && message.self === self),
+        lastMessageMeta: (key) => {
+          const last = messages(key).at(-1);
+          return last ? { localId: last.localId, timestamp: last.timestamp } : undefined;
+        },
+        chatKeys: () => [...known],
+        recentMessagePage: (key, query) =>
+          structuredClone(
+            messages(key)
+              .filter(
+                (message) =>
+                  message.localId < (query.beforeId ?? Number.MAX_SAFE_INTEGER) &&
+                  (query.includeSelf || !message.self),
+              )
+              .slice(-Math.max(1, Math.min(128, query.limit))),
+          ),
+        historyTextMessages: (key, query) =>
+          messages(key)
+            .filter(
+              (message) =>
+                message.localId < (query.beforeId ?? Number.MAX_SAFE_INTEGER) &&
+                (query.includeUnread || message.read || message.self),
+            )
+            .slice(-Math.max(1, Math.min(128, query.limit)))
+            .map((message) => ({
+              id: message.id,
+              chatKey: message.chatKey,
+              localId: message.localId,
+              senderId: message.senderId,
+              senderName: message.senderName,
+              timestamp: message.timestamp,
+              atMe: false,
+              self: message.self,
+              read: message.read,
+              text: message.text,
+              metadata: {},
+            })),
+        message: (key, id) => structuredClone(messages(key).find((message) => message.localId === id)),
+        lastMessageId: (key) => messages(key).at(-1)?.localId ?? 0,
+        messageText: (key, id) => {
+          const message = messages(key).find((message) => message.localId === id);
+          return message ? memoryTextMessage(message) : undefined;
+        },
+        textMessagesAfter: (key, id, limit) =>
+          messages(key)
+            .filter((message) => !message.self && message.localId > id)
+            .slice(0, limit)
+            .map(memoryTextMessage),
+        recentSenders: (key, limit, since) => [
+          ...new Set(
+            messages(key)
+              .filter((message) => !message.self && message.timestamp >= since)
+              .slice(-limit)
+              .map((message) => message.senderId),
+          ),
+        ],
         recent: (key, limit, since, senderId) =>
           structuredClone(
             messages(key)
@@ -116,6 +202,13 @@ export function storageFile(dataDir: string) {
             status: archive.status,
           });
           ctx.host.publish('archives.changed', { chatKey: archive.chatKey });
+        },
+        archiveById: (id) => {
+          if (!/^[a-zA-Z0-9_-]+$/.test(id)) return undefined;
+          const file = path.join(archiveDir, id + '.json.gz');
+          return fs.existsSync(file)
+            ? (JSON.parse(gunzipSync(fs.readFileSync(file)).toString('utf8')) as Archive)
+            : undefined;
         },
         archives: (chatKey) =>
           fs

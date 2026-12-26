@@ -1,0 +1,29 @@
+.channel-balances {
+  display: grid;
+  gap: 12px;
+}
+.balance-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 12px;
+}
+.balance-card {
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  min-width: 0;
+}
+.balance-windows {
+  width: 100%;
+  margin-top: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.balance-windows th,
+.balance-windows td {
+  padding: 8px;
+  white-space: nowrap;
+}
+.balance-windows th:not(:first-child),
+.balance-windows td:not(:first-child) {
+  text-align: right;
+}

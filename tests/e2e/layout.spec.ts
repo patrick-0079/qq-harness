@@ -13,9 +13,7 @@ test('折叠侧栏真实收窄，图标不越界，子菜单在屏幕内且支�
         const bounds = link.closest('aside')!.getBoundingClientRect(),
           own = link.getBoundingClientRect();
         return (
-          own.left >= bounds.left &&
-          own.right <= bounds.right &&
-          link.scrollWidth <= link.clientWidth + 1
+          own.left >= bounds.left && own.right <= bounds.right && link.scrollWidth <= link.clientWidth + 1
         );
       }),
     ),
@@ -94,10 +92,7 @@ for (const [width, height] of [
   [1366, 768],
   [1024, 768],
 ] as const) {
-  test(`${width}×${height} 会话填满可用高度，设置表头不重叠，运行区和发送区不被挤出`, async ({
-    page,
-    request,
-  }) => {
+  test(`${width}×${height} 会话填满可用高度，设置表头不重叠，发送框按需展开`, async ({ page, request }) => {
     // Other flows intentionally unload this plugin. This case owns its fixture.
     await request.post('/api/plugins/run-inspector/enabled', { data: { enabled: true } });
     await page.setViewportSize({ width, height });
@@ -106,11 +101,10 @@ for (const [width, height] of [
     const policy = page.getByRole('button', { name: '聊天策略', exact: true });
     await policy.click();
     await expect(policy).toHaveAttribute('aria-selected', 'true');
-    const detail = await page.locator('.chat-detail').boundingBox(),
-      composer = await page.locator('.composer').boundingBox();
+    const detail = await page.locator('.chat-detail').boundingBox();
     expect(detail!.height).toBeGreaterThan(height - 210);
     expect(detail!.y + detail!.height).toBeLessThanOrEqual(height);
-    expect(composer!.height).toBeLessThan(60);
+    await expect(page.locator('.composer')).toBeHidden();
     const content = page.locator('.settings-content'),
       firstHeader = page.locator('.policy-table th').first();
     await expect(firstHeader).toHaveCSS('position', 'static');
@@ -124,13 +118,15 @@ for (const [width, height] of [
       'aria-selected',
       'true',
     );
-    const run = await page.locator('.run-browser').boundingBox(),
-      pane = await page.locator('.tab-content').boundingBox();
-    expect(run!.height).toBeGreaterThan(200);
-    expect(run!.y + run!.height).toBeLessThanOrEqual(pane!.y + pane!.height + 1);
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
-      true,
-    );
+    await expect(page.locator('.records-browser')).toBeVisible();
+    await page.locator('.chat-detail .action-menu > summary').click();
+    await page.getByRole('button', { name: '人工发送', exact: true }).click();
+    await expect(page.locator('.composer')).toBeVisible();
+    const composer = (await page.locator('.composer').boundingBox())!;
+    expect(composer.y + composer.height).toBeLessThanOrEqual(height);
+    await page.getByRole('button', { name: '收起输入框', exact: true }).click();
+    await expect(page.locator('.composer')).toBeHidden();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.screenshot({ path: `test-results/layout-runs-${width}.png` });
   });
 }
@@ -146,7 +142,11 @@ test('小窗口保持独立滚动和暗色布局，主要设置不产生页面�
   await page.screenshot({ path: 'test-results/layout-dark-small.png' });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/chats?chat=group:10001');
+  await expect(page.locator('.chat-list')).toBeHidden();
+  await page.getByRole('button', { name: '切换会话', exact: true }).click();
   await expect(page.locator('.chat-list')).toBeVisible();
+  await page.getByRole('button', { name: '返回当前会话', exact: true }).click();
+  await expect(page.locator('.chat-list')).toBeHidden();
   await page.getByRole('tab', { name: '设置', exact: true }).click();
   await page.getByRole('button', { name: '聊天策略', exact: true }).click();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);

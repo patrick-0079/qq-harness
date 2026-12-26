@@ -235,11 +235,18 @@
   overflow: hidden;
 }
 .console-main > .console-header {
-  height: 52px;
+  height: auto;
   min-height: 52px;
   flex: none;
-  padding: 0 20px;
-  gap: 16px;
+  padding: 8px 20px;
+  gap: 8px 16px;
+  flex-wrap: wrap;
+}
+.console-main > .console-header > .header-actions {
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 .console-breadcrumb {
   display: flex;
@@ -247,12 +254,14 @@
   gap: 12px;
   color: var(--muted);
   font-size: 12px;
+  flex-shrink: 0;
 }
 .console-breadcrumb h1 {
   margin: 0;
   color: var(--text);
   font-size: 13px;
   line-height: 1.35;
+  white-space: nowrap;
 }
 .console-main > .page {
   display: flex;
@@ -564,6 +573,10 @@
 .console-main .chat-detail.panel {
   container-type: inline-size;
 }
+.console-main .chat-directory-heading,
+.console-main .chat-detail .chat-mobile-list-toggle {
+  display: none;
+}
 .console-main .chat-detail > .section-heading {
   padding: 12px 14px;
   gap: 10px;
@@ -576,6 +589,10 @@
 .console-main .chat-detail > .section-heading > .row {
   flex-wrap: wrap;
   gap: 6px;
+}
+.console-main .chat-detail .action-menu .menu-items {
+  max-height: min(340px, calc(100dvh - 160px));
+  overflow-y: auto;
 }
 .console-main .chat-detail > .tabs {
   flex: none;
@@ -634,6 +651,7 @@
   margin: 0;
   min-width: 0;
   width: auto;
+  gap: 6px;
 }
 .console-main .composer .ant-btn {
   white-space: nowrap;
@@ -705,51 +723,6 @@
   width: 90px;
   max-width: 100%;
 }
-.console-main .records-workspace {
-  height: 100%;
-  min-height: 0;
-  padding: 0;
-}
-.console-main .records-workspace > :not(.run-browser) {
-  flex: none;
-}
-.console-main .records-workspace > .toolbar {
-  margin: 0;
-}
-.console-main .run-browser {
-  flex: 1;
-  min-height: 200px;
-  grid-template-columns: minmax(180px, 30%) minmax(0, 1fr);
-}
-.console-main .run-list,
-.console-main .run-detail-pane {
-  min-height: 0;
-  max-height: none;
-  overflow: auto;
-}
-.console-main .run-detail-pane {
-  padding: 14px;
-}
-.console-main .run-detail-inline .tabs {
-  flex-wrap: nowrap;
-  overflow: auto;
-  gap: 14px;
-}
-.console-main .run-detail-inline .tabs button {
-  font-size: 12px;
-  padding: 8px 0;
-}
-.console-main .run-select {
-  white-space: normal;
-}
-.console-main .run-select > span {
-  display: grid;
-  gap: 6px;
-  justify-content: start;
-}
-.console-main .records-workspace > .empty {
-  display: none;
-}
 .console-main .chat-detail > .section-heading {
   padding: 8px 12px;
 }
@@ -762,134 +735,18 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.console-main .chat-title > .muted {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 3px;
+}
 .console-main .chat-detail > .section-heading h2 {
   line-height: 1.35;
 }
 .console-main .chat-detail > .tab-content:not(:has(> .chat-settings)) {
   padding: 10px;
-}
-.console-main .records-workspace {
-  gap: 8px;
-}
-.console-main .records-workspace > .toolbar {
-  flex-wrap: nowrap;
-}
-.console-main .records-workspace > .toolbar > input {
-  min-width: 80px;
-}
-.console-main .records-workspace > .toolbar > select {
-  max-width: 114px;
-}
-.console-main .run-detail-pane {
-  padding: 10px;
-}
-.console-main .run-detail-inline {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-.console-main .run-detail-meta {
-  flex-wrap: nowrap;
-  gap: 8px;
-  padding: 0;
-}
-.console-main .run-detail-id {
-  display: flex;
-  align-items: center;
-  flex: 1;
-  min-width: 0;
-  gap: 4px;
-  font-size: 11px;
-  white-space: nowrap;
-}
-.console-main .run-detail-id code {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.console-main .run-detail-meta > .ant-btn {
-  flex: none;
-  padding: 4px 8px;
-  min-height: 28px;
-  font-size: 11px;
-}
-.console-main .run-detail-summary {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 11px;
-  color: var(--muted);
-  min-height: 20px;
-}
-.console-main .run-detail-summary > span:not(.pill) {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.console-main .run-detail-summary [role='status'] {
-  padding: 1px 4px;
-  font-size: 11px;
-}
-.console-main .run-detail-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  border-bottom: 1px solid var(--line);
-}
-.console-main .run-detail-toolbar > .tabs {
-  flex: 1;
-  min-width: 0;
-  padding: 0;
-  margin: 0;
-  border: 0;
-  gap: 12px;
-}
-.console-main .run-detail-toolbar > .ant-btn {
-  padding: 3px 8px;
-  min-height: 27px;
-  font-size: 11px;
-}
-.console-main .run-detail-inline .timeline {
-  margin-top: 0;
-  padding-top: 8px;
-}
-.run-date-filter {
-  position: relative;
-  flex: none;
-}
-.run-date-filter > summary {
-  cursor: pointer;
-  list-style: none;
-  padding: 7px 10px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  font-size: 12px;
-  white-space: nowrap;
-}
-.run-date-popover {
-  position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
-  width: 190px;
-  z-index: 12;
-  padding: 12px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  box-shadow: 0 8px 24px #0002;
-  background: var(--surface);
-  display: grid;
-  gap: 10px;
-}
-.run-date-popover label {
-  display: grid;
-  gap: 5px;
-  font-size: 12px;
-}
-.console-main .run-date-popover input[type='date'] {
-  width: 100%;
 }
 .console-main .reply-limit-field input {
   width: 140px;
@@ -938,9 +795,6 @@
   .console-main .chat-layout {
     grid-template-columns: 200px minmax(0, 1fr) !important;
   }
-  .console-main .run-browser {
-    grid-template-columns: 168px minmax(0, 1fr);
-  }
   .console-main .header-actions > .pill {
     display: none;
   }
@@ -949,6 +803,47 @@
   }
   .console-main .qq-main-grid {
     grid-template-columns: 1fr;
+  }
+}
+/* A narrow window navigates between the directory and the current conversation.
+   It never stacks two fixed-height workspaces above one another. */
+@media (max-width: 800px) {
+  .console-main .chat-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) !important;
+    grid-template-rows: minmax(0, 1fr);
+    flex: 1;
+    overflow: hidden;
+  }
+  .console-main .chat-layout > .chat-list,
+  .console-main .chat-detail .chat-desktop-list-toggle {
+    display: none;
+  }
+  .console-main .chat-layout.chat-directory-open > .chat-list.panel {
+    display: flex;
+    width: 100%;
+  }
+  .console-main .chat-layout.chat-directory-open > .chat-detail {
+    display: none;
+  }
+  .console-main .chat-detail .chat-mobile-list-toggle {
+    display: inline-flex;
+  }
+  .console-main .chat-directory-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 12px 0;
+  }
+  .console-main .chat-list .sidebar-resizer {
+    display: none;
+  }
+  .console-main .chat-detail .composer {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .console-main .composer > .row {
+    justify-content: flex-end;
   }
 }
 @media (max-width: 700px) {
@@ -965,31 +860,6 @@
   .console-breadcrumb > span {
     display: none;
   }
-  .console-main .chat-layout {
-    display: flex;
-    flex-direction: column;
-    overflow: visible;
-    flex: none;
-  }
-  .console-main .chat-layout > .chat-list.panel {
-    height: 260px;
-    min-height: 260px;
-    max-height: 260px;
-    width: 100%;
-  }
-  .console-main .chat-layout > .chat-detail.panel {
-    height: 650px;
-    min-height: 650px;
-  }
-  .console-main .run-browser {
-    grid-template-columns: 1fr;
-    grid-template-rows: 140px minmax(0, 1fr);
-  }
-  .console-main .run-list {
-    border-right: 0;
-    border-bottom: 1px solid var(--line);
-    max-height: 140px;
-  }
   .console-main .settings-page .form-grid {
     grid-template-columns: 1fr;
     padding: 14px;
@@ -1001,6 +871,19 @@
     grid-template-columns: 1fr;
   }
 }
+@media (max-width: 600px) {
+  .console-main > .console-header {
+    padding: 8px 10px;
+  }
+  .console-main > .console-header > .header-actions {
+    gap: 6px;
+    margin-left: auto;
+  }
+  .console-main > .page {
+    padding: 8px;
+    scrollbar-gutter: auto;
+  }
+}
 
 /* Detail workspaces can reclaim both nested list columns without losing state. */
 .console-main .chat-layout.chat-list-collapsed {
@@ -1009,40 +892,11 @@
 .console-main .chat-layout.chat-list-collapsed > .chat-list {
   display: none;
 }
-.console-main .run-browser.run-list-collapsed,
-.console-main .run-browser.run-browser-empty {
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: minmax(0, 1fr);
-}
-.run-list-collapsed > .run-list,
-.run-browser-empty > .run-list {
-  display: none;
-}
-.console-main .records-workspace.records-expanded {
-  position: fixed;
-  inset: 12px;
-  z-index: 900;
-  background: var(--surface, white);
-  padding: 12px;
-  box-shadow: 0 0 0 100vmax #0006;
-}
-.console-main .records-workspace > .toolbar {
-  flex-wrap: wrap;
-}
 .catalog-actions {
   min-width: 230px;
 }
 .catalog-actions > .ant-btn {
   margin: 3px 6px 3px 0;
-}
-@container (max-width: 650px) {
-  .console-main .run-browser:not(.run-list-collapsed):not(.run-browser-empty) {
-    grid-template-columns: 1fr;
-    grid-template-rows: minmax(80px, 25%) minmax(0, 1fr);
-  }
-  .console-main .run-list {
-    max-height: none;
-  }
 }
 
 .memory-workspace {

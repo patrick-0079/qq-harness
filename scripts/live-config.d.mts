@@ -4,6 +4,7 @@ export function loadLaunch(root: string): {
   port: number;
   concurrency: number;
   token: string;
+  pm2MaxMemoryMiB: number;
   allowedChats?: string[];
   snowlumaDirectory?: string;
   releaseDirectory:string;

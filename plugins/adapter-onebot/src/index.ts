@@ -3,7 +3,7 @@ import { normalizeOneBot } from './normalize.js';
 import { systemControlService } from '@qq-harness/domain';
 import { definePlugin } from '@qq-harness/plugin-sdk';
 import { adapterService, configService, accessService } from '@qq-harness/domain';
-import { incomingSchema, type IncomingMessage } from '@qq-harness/contracts';
+import type { IncomingMessage } from '@qq-harness/contracts';
 
 export const adapterOnebot = definePlugin({
   id: 'adapter-onebot',

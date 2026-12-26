@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { createHash } from 'node:crypto';
 import {
   memoryRecordSchema,
   scratchpadNoteSchema,
@@ -68,6 +69,22 @@ export function sqliteMemoryRepository(db: DatabaseSync): MemoryRepository {
         .prepare('SELECT payload FROM memory_records ORDER BY updated_at DESC')
         .all()
         .map(rowRecord) as MemoryRecord[],
+    expiredRecords: (now, limit) => db.prepare(`SELECT payload FROM memory_records
+      WHERE status='active' AND tier!='long' AND COALESCE(json_extract(payload,'$.document.role'),'')!='persona'
+      AND json_extract(payload,'$.expiresAt')<=? ORDER BY json_extract(payload,'$.expiresAt'),id LIMIT ?`)
+      .all(now, Math.max(1, Math.min(100, limit))).map(rowRecord) as MemoryRecord[],
+    recordedPeople: (chatKey) => db.prepare(
+      "SELECT DISTINCT person_id FROM memory_records WHERE chat_key=? AND scope='chat_person' AND person_id IS NOT NULL",
+    ).all(chatKey).map(row => String(row.person_id)),
+    factHeads: () => db.prepare(`SELECT
+      json_extract(payload,'$.factId') AS fact_id, scope, chat_key, person_id,
+      json_extract(payload,'$.key') AS fact_key,
+      COALESCE(json_extract(payload,'$.factVersion'),1) AS version,
+      status='deleted' AS deleted FROM memory_records`).all().map(row => ({
+        factId: row.fact_id ? String(row.fact_id) : createHash('sha256')
+          .update(JSON.stringify([row.scope, row.chat_key, row.person_id, row.fact_key])).digest('hex'),
+        version: Number(row.version), deleted: Boolean(row.deleted),
+      })),
     candidates: (chatKey, personIds) =>
       db
         .prepare(
@@ -153,12 +170,12 @@ export function sqliteMemoryRepository(db: DatabaseSync): MemoryRepository {
           prior.revision,
         );
     },
-    expireNotes: (now) => {
+    expireNotes: (now, limit = 100) => {
       const notes = db
         .prepare(
-          "SELECT payload FROM memory_notes WHERE expires_at<=? AND json_extract(payload,'$.consolidatedAt') IS NOT NULL AND COALESCE(json_extract(payload,'$.status'),'active')='active'",
+          "SELECT payload FROM memory_notes WHERE expires_at<=? AND COALESCE(json_extract(payload,'$.status'),'active')='active' ORDER BY expires_at,id LIMIT ?",
         )
-        .all(now)
+        .all(now, Math.max(1, Math.min(100, limit)))
         .map(rowNote) as ScratchpadNote[];
       for (const note of notes)
         saveNote({ ...note, status: 'expired', revision: note.revision + 1, updatedAt: now }, note.revision);

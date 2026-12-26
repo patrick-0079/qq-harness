@@ -1,29 +1,61 @@
 import type { MessageSegment, StorageService } from '@qq-harness/domain';
+import { findStoredMessage } from '@qq-harness/domain';
 
 const stripControlNoise = (text: string) =>
   text
     .replace(/⟦[^⟧]*(?:⟧|$)/gu, '')
     .replace(/⟧/gu, '')
-    .replace(/〖\s*(?:(?:reply|replay|at)\s*[:：]|@)[^〗]*(?:〗|$)/giu, '');
+    .replace(/〖\s*(?:(?:reply|replay|at)\s*[:：]|@)[^〗]*(?:〗|$)/giu, '')
+    .replace(/⦿\s*(?:(?:reply|replay|at)\s*[:：]|@)[^⦿]*(?:⦿|$)/giu, '');
 
-/** Models sometimes substitute U+3016/3017 for the canonical U+27E6/27E7.
- * Only control-prefixed aliases are reserved; ordinary 〖titles〗 remain text. */
-export function messageMarkers(input: string, chatKey: string, storage: Pick<StorageService, 'messages'>) {
+/** A textual QQ mention is a fallback for models that ignore the marker syntax.
+ * Never interpret addresses, links or code as requests to notify someone. */
+function appendText(segments: MessageSegment[], text: string, group: boolean) {
+  if (!text) return;
+  if (/[<#\p{Ps}\p{So}\p{Sm}]\s*(?:reply|replay|at)\s*[:：;；=]/iu.test(text))
+    throw Error('检测到未识别的控制标记，请改用 ⟦reply:消息ID⟧ 或 ⟦at:QQ号⟧ 后重试');
+  if (!group) {
+    segments.push({ type: 'text', data: { text } });
+    return;
+  }
+  const protectedRanges = [
+    ...text.matchAll(
+      /(`{3,}|~{3,})[\s\S]*?(?:\1|$)|(`+)[^\n]*?(?:\2|$)|(?:https?:\/\/|www\.)[^\s]+|[\w.!#$%&'*+/=?^`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/giu,
+    ),
+  ].map((match) => ({ start: match.index!, end: match.index! + match[0].length }));
+  let cursor = 0;
+  for (const match of text.matchAll(
+    /(?<![A-Za-z0-9_@＠./:=?&#%+\-])[@＠]([1-9]\d{4,19})(?![A-Za-z0-9_]|\.[A-Za-z0-9])/gu,
+  )) {
+    const start = match.index!;
+    if (protectedRanges.some((range) => start >= range.start && start < range.end)) continue;
+    if (start > cursor) segments.push({ type: 'text', data: { text: text.slice(cursor, start) } });
+    segments.push({ type: 'at', data: { qq: match[1]! } });
+    cursor = start + match[0].length;
+  }
+  if (cursor < text.length) segments.push({ type: 'text', data: { text: text.slice(cursor) } });
+}
+
+/** Accept observed delimiter variants, but reject unrecognised control-like
+ * syntax instead of delivering internal metadata as ordinary text. */
+export function messageMarkers(input: string, chatKey: string, storage: Pick<StorageService, 'messages' | 'message' | 'messageBySourceId'>) {
   const segments: MessageSegment[] = [];
   let cursor = 0,
     replySeen = false;
-  for (const match of input.matchAll(/⟦([^⟦⟧]*)⟧|〖(\s*(?:(?:reply|replay|at)\s*[:：]|@)[^〖〗]*)〗/giu)) {
+  for (const match of input.matchAll(
+    /⟦([^⟦⟧]*)⟧|〖(\s*(?:(?:reply|replay|at)\s*[:：]|@)[^〖〗]*)〗|⦿(\s*(?:(?:reply|replay|at)\s*[:：]|@)[^⦿]*)⦿/giu,
+  )) {
     const before = stripControlNoise(input.slice(cursor, match.index));
-    if (before) segments.push({ type: 'text', data: { text: before } });
+    appendText(segments, before, chatKey.startsWith('group:'));
     cursor = match.index! + match[0].length;
-    const marker = (match[1] ?? match[2])!.trim();
-    const command = /^(reply|replay|at)\s*[:：]([\s\S]*)$/iu.exec(marker);
+    const marker = (match[1] ?? match[2] ?? match[3])!.trim();
+    const command = /^(reply|replay|at)\s*(?:[:：]\s*)+([\s\S]*)$/iu.exec(marker);
     const name = command?.[1]?.toLowerCase();
     if (name === 'reply' || name === 'replay') {
       if (replySeen) continue;
       replySeen = true;
       const id = command![2]!.trim();
-      const quoted = storage.messages(chatKey).find((m) => m.id === id || String(m.localId) === id);
+      const quoted = findStoredMessage(storage, chatKey, id);
       if (!quoted) throw Error('引用消息不属于当前会话');
       segments.unshift({ type: 'reply', data: { id: quoted.id } });
     } else if (name === 'at' || marker.startsWith('@')) {
@@ -35,7 +67,7 @@ export function messageMarkers(input: string, chatKey: string, storage: Pick<Sto
     // Unknown reserved markers are removed as well; they are never sent as text.
   }
   const tail = stripControlNoise(input.slice(cursor));
-  if (tail) segments.push({ type: 'text', data: { text: tail } });
+  appendText(segments, tail, chatKey.startsWith('group:'));
   const text = segments
     .filter((s) => s.type === 'text')
     .map((s) => String(s.data.text))

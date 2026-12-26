@@ -34,6 +34,7 @@ test('右侧 A–Z 滚动定位保留列表与置顶，搜索名称，QQ 联系�
   await picker.getByRole('textbox', { name: '新会话标识' }).fill('group:889999');
   await picker.getByRole('button', { name: '打开会话', exact: true }).click();
   await expect(picker).not.toBeVisible();
+  await page.locator('.chat-detail .action-menu > summary').click();
   await page.getByRole('button', { name: '重命名', exact: true }).click();
   const rename = page.getByRole('dialog', { name: '重命名会话' });
   await rename.getByRole('textbox', { name: '会话名称' }).fill('浏览器验收会话');
@@ -88,7 +89,7 @@ test('消息图片多图预览与错误重试、完整模型及工具调用详�
   const detail = page.getByRole('region', { name: '运行详情' });
   await detail.getByRole('tab', { name: '模型上下文', exact: true }).click();
   await expect(detail.getByText('第 1 轮上下文', { exact: true })).toBeVisible();
-  await detail.locator('summary').first().click();
+  await detail.locator('.timeline-step > summary').first().click();
   await expect(detail.getByText('SYSTEM', { exact: false }).first()).toBeVisible();
   await page.screenshot({ path: 'test-results/parity-run-context.png' });
   await detail.getByRole('tab', { name: '工具调用', exact: true }).click();

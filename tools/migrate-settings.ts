@@ -4,7 +4,7 @@ import path from 'node:path';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseAst } from 'rolldown/parseAst';
-import { configSchema, chatKeySchema, type HarnessConfig } from '@qq-harness/contracts';
+import { configSchema, chatKeySchema } from '@qq-harness/contracts';
 import { deepMerge } from '@qq-harness/files';
 
 type RecordValue = Record<string, any>;

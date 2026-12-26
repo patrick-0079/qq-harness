@@ -39,6 +39,7 @@ test('内部托管和协议勾选可直接启动，启动前自动保存，不�
     autoStart: false,
     acceptEula: false,
     acceptPrivacy: false,
+    statusCommand: { enabled: true, text: '测试状态\n运行时长: {uptime}' },
   };
   await page.route('**/api/snowluma/**', async (route) => {
     const url = route.request().url();
@@ -88,4 +89,33 @@ test('内部托管和协议勾选可直接启动，启动前自动保存，不�
     acceptEula: true,
     acceptPrivacy: true,
   });
+});
+
+test('#sl 全局开关和多行文案可保存，刷新及插件重载后保留', async ({ page }) => {
+  await page.goto('/snowluma');
+  const toggle = page.getByRole('switch', { name: '启用 #sl 指令响应', exact: true });
+  const text = page.getByRole('textbox', { name: '#sl 响应文案', exact: true });
+  const original = await page.request.get('/api/snowluma/settings').then((response) => response.json());
+  try {
+    await toggle.uncheck();
+    await text.fill('测试状态文案\n运行时长：{uptime}\n$& <状态>');
+    await page.getByRole('button', { name: '保存 SnowLuma 设置', exact: true }).click();
+    await expect(page.getByRole('status')).toContainText('已保存');
+    await page.reload();
+    await expect(toggle).not.toBeChecked();
+    await expect(text).toHaveValue('测试状态文案\n运行时长：{uptime}\n$& <状态>');
+    expect(
+      (await page.request.post('/api/plugins/snowluma-runtime/enabled', { data: { enabled: false } })).ok(),
+    ).toBe(true);
+    expect(
+      (await page.request.post('/api/plugins/snowluma-runtime/enabled', { data: { enabled: true } })).ok(),
+    ).toBe(true);
+    await page.reload();
+    await expect(toggle).not.toBeChecked();
+    await expect(text).toHaveValue('测试状态文案\n运行时长：{uptime}\n$& <状态>');
+  } finally {
+    await page.request.patch('/api/snowluma/settings', { data: { statusCommand: original.statusCommand } });
+  }
+  await text.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'test-results/snowluma-status-command.png' });
 });

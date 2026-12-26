@@ -92,6 +92,52 @@ test('相似括号标记沿用引用归属、私聊提及和空消息校验，�
   expect(messageMarkers('正文⟦未闭合', 'group:1', storage).text).toBe('正文');
 });
 
+test('圆形分隔符和重复冒号归一为引用，陌生控制语法拒绝发送', () => {
+  const storage = { messages: () => [{ id: '12345678', localId: 71 }] } as any;
+  for (const input of ['⦿reply::12345678⦿测试正文', '⦿replay：：71⦿测试正文', '⟦reply:::12345678⟧测试正文']) {
+    const parsed = messageMarkers(input, 'group:1', storage);
+    expect(parsed.text).toBe('测试正文');
+    expect(parsed.segments[0]).toEqual({ type: 'reply', data: { id: '12345678' } });
+  }
+  expect(messageMarkers('正文⦿reply::12345678', 'group:1', storage).text).toBe('正文');
+  for (const input of [
+    '⦾reply::12345678⦾正文',
+    '【reply:12345678】正文',
+    '<at:12345678>正文',
+    '⦿reply;;12345678⦿正文',
+  ])
+    expect(() => messageMarkers(input, 'group:1', storage)).toThrow('未识别的控制标记');
+});
+
+test('群聊纯文本@QQ号转原生提及，邮箱链接代码和私聊保持文字', () => {
+  const storage = { messages: () => [] } as any;
+  const parsed = messageMarkers('你好@12345678，联系 ＠23456789。', 'group:1', storage);
+  expect(parsed.segments.filter((s) => s.type === 'at')).toEqual([
+    { type: 'at', data: { qq: '12345678' } },
+    { type: 'at', data: { qq: '23456789' } },
+  ]);
+  expect(parsed.text).toBe('你好，联系 。');
+  for (const text of [
+    'name@12345678.com',
+    'https://example.test/@12345678',
+    'www.example.test/@12345678',
+    '`@12345678`',
+    '```js\nconst user="@12345678";\n```',
+    '~~~\n@12345678\n~~~',
+    '@12345678abc',
+    '@all',
+    '@123456789012345678901',
+  ]) {
+    const result = messageMarkers(text, 'group:1', storage);
+    expect(result.targeted).toBe(false);
+    expect(result.text).toBe(text);
+  }
+  expect(messageMarkers('@12345678 你好', 'private:1', storage)).toMatchObject({
+    targeted: false,
+    text: '@12345678 你好',
+  });
+});
+
 test('旧的不限配置一次迁移为5，已有正整数保留，之后设置不限不会再次迁移', async () => {
   const dataDir = directory();
   fs.writeFileSync(

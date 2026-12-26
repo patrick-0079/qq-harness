@@ -46,6 +46,7 @@ export function sanitize(text, root) {
   try {
     const config = JSON.parse(fs.readFileSync(path.join(root, 'var/production/config.json'), 'utf8'));
     values.push(config.model?.apiKey, config.onebot?.accessToken, config.onebot?.httpAccessToken);
+    values.push(config.imageGeneration?.accessKey, config.imageGeneration?.secretKey);
   } catch {
     /* 不影响管理已有实例。 */
   }
@@ -54,7 +55,9 @@ export function sanitize(text, root) {
     .filter((value) => typeof value === 'string' && value.length)
     .sort((a, b) => b.length - a.length))
     output = output.split(value).join('[REDACTED]');
-  return output.replace(/(Bearer\s+)[\w.\-+/=]+/gi, '$1[REDACTED]');
+  return output
+    .replace(/([?&](?:AccessKey|Signature|SignatureNonce|x-oss-[\w-]+|policy)=)[^&\s]+/gi, '$1[REDACTED]')
+    .replace(/(Bearer\s+)[\w.\-+/=]+/gi, '$1[REDACTED]');
 }
 export function tailFile(file, lines = 60) {
   if (!fs.existsSync(file)) return '';

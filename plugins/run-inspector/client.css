@@ -1,0 +1,257 @@
+/* This workspace uses the conversation tab's scroll container. A run list and
+   its full detail are alternate views, never nested split panes. */
+.records-browser {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.records-browser .records-navigation,
+.records-browser .records-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.records-browser .records-navigation {
+  justify-content: space-between;
+}
+.records-browser .records-filters > input {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+.records-browser .records-filters > select {
+  flex: 0 1 140px;
+  min-width: 0;
+}
+.records-browser .run-date-filter {
+  position: static;
+  min-width: 0;
+}
+.records-browser .run-date-filter[open] {
+  flex: 1 0 100%;
+}
+.records-browser .run-date-filter > summary {
+  display: inline-block;
+  cursor: pointer;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  color: var(--text);
+  background: var(--surface);
+}
+.records-browser .records-date-fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 10px;
+  padding-top: 10px;
+}
+.records-browser .records-date-fields label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  flex: 1 1 145px;
+  color: var(--muted);
+}
+.records-browser .records-date-fields input {
+  width: 100%;
+  min-width: 0;
+}
+.records-browser .records-list {
+  min-width: 0;
+  border-top: 1px solid var(--line);
+}
+.records-browser .records-list-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 1px solid var(--line);
+}
+.records-browser .run-select.ant-btn {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  min-width: 0;
+  width: 100%;
+  height: auto;
+  padding: 12px 8px !important;
+  border: 0;
+  border-radius: 4px;
+  box-shadow: none;
+  text-align: left;
+  white-space: normal;
+  background: transparent;
+  color: var(--text);
+}
+.records-browser .run-select.ant-btn:hover,
+.records-browser .run-select.ant-btn:focus-visible {
+  background: var(--subtle);
+}
+.records-browser .run-select > .records-row-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px 12px;
+  min-width: 0;
+}
+.records-browser .records-row-main time {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.records-browser .records-metrics,
+.records-browser .records-reason {
+  color: var(--muted);
+  font-size: 12px;
+}
+.records-browser .records-open {
+  margin-left: auto;
+  color: var(--accent);
+  white-space: nowrap;
+}
+.records-browser .run-select > .records-reason {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.records-browser .records-live-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+.records-browser .records-live-item > .row {
+  margin-left: auto;
+  flex-wrap: wrap;
+}
+.records-browser .records-interrupted summary,
+.records-browser .run-identifiers summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+.records-browser .records-interrupted table {
+  table-layout: fixed;
+  width: 100%;
+  min-width: 0;
+}
+.records-browser .records-interrupted :is(th, td) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.records-browser .run-detail-inline {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.records-browser .run-detail-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.records-browser .run-detail-summary > span:not(.pill) {
+  white-space: normal;
+  overflow: visible;
+}
+.records-browser .run-identifiers {
+  font-size: 12px;
+}
+.records-browser .run-identifiers[open] {
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+.records-browser .run-detail-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0 0;
+}
+.records-browser .run-detail-id,
+.records-browser .run-detail-id code {
+  display: block;
+  white-space: normal;
+  overflow: visible;
+  overflow-wrap: anywhere;
+}
+.records-browser .run-detail-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  border-bottom: 1px solid var(--line);
+}
+.records-browser .run-detail-toolbar > .tabs {
+  flex: 1 1 260px;
+  display: flex;
+  flex-wrap: wrap;
+  overflow: visible;
+  gap: 4px 14px;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+.records-browser .run-detail-toolbar > .tabs button {
+  padding: 8px 0;
+}
+.records-browser .timeline {
+  margin: 0;
+  padding: 4px 0 8px 6px;
+  min-width: 0;
+}
+.records-browser .timeline-step summary {
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+.records-browser .timeline-step summary strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.records-browser :is(.detail-text, .step-content, .raw-detail, .detail-fields, .detail-array) {
+  min-width: 0;
+  max-height: none;
+  overflow: visible;
+}
+.records-browser pre {
+  max-height: none;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: visible;
+}
+.records-browser .detail-fields > div {
+  grid-template-columns: minmax(65px, 100px) minmax(0, 1fr);
+}
+.records-browser .pagination {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+}
+@container (max-width: 420px) {
+  .records-browser .timeline-step summary {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .records-browser .timeline-step summary time,
+  .records-browser .timeline-step summary > small {
+    grid-column: 1 / -1;
+  }
+  .records-browser .detail-fields > div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+  .records-browser .run-detail-toolbar > .tabs {
+    flex-basis: 100%;
+  }
+}

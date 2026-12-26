@@ -1,6 +1,6 @@
 import { Action } from '@qq-harness/client-sdk';
 import { Selection, Toggle } from '@qq-harness/client-sdk';
-import { dialogs, confirmDiscardChanges } from '@qq-harness/client-sdk';
+import { dialogs } from '@qq-harness/client-sdk';
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { defineClientPlugin, useHost } from '@qq-harness/client-sdk';

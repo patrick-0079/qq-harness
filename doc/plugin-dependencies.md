@@ -1,6 +1,6 @@
 # 插件依赖清单（由源码生成）
 
-覆盖 plugins/ 的 49 个目录及 example-notes 后装示例。运行 `npm run docs:dependencies` 更新，`npm run check:dependencies` 检查漂移。
+覆盖 plugins/ 的 51 个目录及 example-notes 后装示例。运行 `npm run docs:dependencies` 更新，`npm run check:dependencies` 检查漂移。
 
 服务端 requires 填服务名；客户端 requires 填插件 ID。表里的替代提供者按启动配置择一装配，不代表同时启动。动态安装的社区扩展不在此清单内。
 
@@ -23,7 +23,7 @@
 | [container-jobs](../plugins/container-jobs/src/index.ts) | 默认装配 | `harness.access → access-policy`<br>`harness.config → config-file`<br>`harness.container.runtime → container-runtime`<br>`harness.container.session → container-session`<br>`harness.storage → storage-file / storage-sqlite`<br>`harness.tools → tool-runtime` | `harness.container.jobs` | — |
 | [container-runtime](../plugins/container-runtime/src/index.ts) | 默认装配 | `harness.access → access-policy`<br>`harness.storage → storage-file / storage-sqlite` | `harness.container.runtime` | — |
 | [container-session](../plugins/container-session/src/index.ts) | 默认装配 | `harness.access → access-policy`<br>`harness.config → config-file`<br>`harness.container.runtime → container-runtime`<br>`harness.tools → tool-runtime` | `harness.container.session` | — |
-| [conversation](../plugins/conversation/src/index.ts) | 默认装配 | `harness.access → access-policy`<br>`harness.adapter → adapter-mock / adapter-onebot`<br>`harness.agent → agent-basic`<br>`harness.config → config-file`<br>`harness.storage → storage-file / storage-sqlite`<br>`harness.system-control → system-control` | `harness.conversation` | — |
+| [conversation](../plugins/conversation/src/index.ts) | 默认装配 | `harness.access → access-policy`<br>`harness.adapter → adapter-mock / adapter-onebot`<br>`harness.agent → agent-basic`<br>`harness.config → config-file`<br>`harness.outbound → outbound-queue`<br>`harness.storage → storage-file / storage-sqlite`<br>`harness.system-control → system-control` | `harness.conversation` | — |
 | [conversation-manual](../plugins/conversation-manual/src/index.ts) | 默认装配 | `harness.config → config-file`<br>`harness.conversation → conversation`<br>`harness.http → transport-http` | — | `console-chats` |
 | [conversation-proactive](../plugins/conversation-proactive/src/index.ts) | 默认装配 | `harness.access → access-policy`<br>`harness.config → config-file`<br>`harness.conversation → conversation`<br>`harness.storage → storage-file / storage-sqlite` | — | `console-chats` |
 | [example-notes](../extensions/example-notes/plugin.json) | 后装示例，默认关闭 | `harness.external-loader → external-plugins`<br>`harness.http → transport-http` | — | `console-chats` |
@@ -35,20 +35,22 @@
 | [extension-system](../plugins/extension-system/src/index.ts) | 默认装配 | `harness.access → access-policy`<br>`harness.adapter → adapter-mock / adapter-onebot`<br>`harness.agent → agent-basic`<br>`harness.config → config-file`<br>`harness.conversation → conversation`<br>`harness.http → transport-http`<br>`harness.model → model-mock / model-openai`<br>`harness.outbound → outbound-queue`<br>`harness.storage → storage-file / storage-sqlite`<br>`harness.tools → tool-runtime` | `harness.extensions`<br>`harness.model.middleware`<br>`harness.network.proxy`<br>`harness.tool-scope`<br>`harness.tools.policy`<br>`harness.video-frames` | `console-chats`<br>`console-settings`<br>`console-overview` |
 | [external-plugins](../plugins/external-plugins/src/index.ts) | 配置 extensionDir 时 | `harness.config → config-file`<br>`harness.http → transport-http` | `harness.external-loader` | — |
 | [html-renderer](../plugins/html-renderer/src/index.ts) | 默认装配 | — | `harness.html-renderer` | — |
-| [image-studio](../plugins/image-studio/src/index.ts) | 默认装配 | `harness.agent → agent-basic`<br>`harness.config → config-file`<br>`harness.media → media-runtime`<br>`harness.outbound → outbound-queue`<br>`harness.storage → storage-file / storage-sqlite`<br>`harness.tools → tool-runtime` | — | — |
-| [media-runtime](../plugins/media-runtime/src/index.ts) | 默认装配 | `harness.adapter → adapter-mock / adapter-onebot`<br>`harness.config → config-file`<br>`harness.http → transport-http`<br>`harness.storage → storage-file / storage-sqlite` | `harness.media` | — |
+| [image-generation](../plugins/image-generation/src/index.ts) | 默认装配 | `harness.access → access-policy`<br>`harness.agent → agent-basic`<br>`harness.config → config-file`<br>`harness.http → transport-http`<br>`harness.media → media-runtime`<br>`harness.outbound → outbound-queue`<br>`harness.storage → storage-file / storage-sqlite`<br>`harness.system-control → system-control`<br>`harness.tools → tool-runtime` | `harness.image-generation` | `console-settings`<br>`console-chats` |
+| [image-studio](../plugins/image-studio/src/index.ts) | 默认装配 | `harness.agent → agent-basic`<br>`harness.config → config-file`<br>`harness.media → media-runtime`<br>`harness.outbound → outbound-queue`<br>`harness.storage → storage-file / storage-sqlite`<br>`harness.tools → tool-runtime` | — | `console-chats` |
+| [media-runtime](../plugins/media-runtime/src/index.ts) | 默认装配 | `harness.access → access-policy`<br>`harness.adapter → adapter-mock / adapter-onebot`<br>`harness.config → config-file`<br>`harness.http → transport-http`<br>`harness.storage → storage-file / storage-sqlite` | `harness.media` | — |
 | [media-tools](../plugins/media-tools/src/index.ts) | 默认装配 | `harness.access → access-policy`<br>`harness.adapter → adapter-mock / adapter-onebot`<br>`harness.config → config-file`<br>`harness.media → media-runtime`<br>`harness.outbound → outbound-queue`<br>`harness.storage → storage-file / storage-sqlite`<br>`harness.tools → tool-runtime` | — | — |
 | [memory](../plugins/memory/src/index.ts) | 旧简版，默认未装配 | `harness.agent → agent-basic`<br>`harness.config → config-file`<br>`harness.storage → storage-file / storage-sqlite`<br>`harness.tools → tool-runtime` | — | — |
 | [memory-index-lexical](../plugins/memory-index-lexical/src/index.ts) | 默认装配 | — | `harness.memory.index` | — |
 | [model-mock](../plugins/model-mock/src/index.ts) | 演示 | — | `harness.model` | — |
 | [model-openai](../plugins/model-openai/src/index.ts) | live | `harness.config → config-file` | `harness.model`<br>`harness.model.http` | — |
 | [model-opencode](../plugins/model-opencode/src/index.ts) | live | `harness.model.http → model-openai` | — | — |
-| [ops-control](../plugins/ops-control/src/index.ts) | 默认装配 | `harness.access → access-policy`<br>`harness.adapter → adapter-mock / adapter-onebot`<br>`harness.config → config-file`<br>`harness.http → transport-http`<br>`harness.outbound → outbound-queue`<br>`harness.storage → storage-file / storage-sqlite`<br>`harness.system-control → system-control` | `harness.operations.ingress` | — |
+| [ops-control](../plugins/ops-control/src/index.ts) | 默认装配 | `harness.access → access-policy`<br>`harness.adapter → adapter-mock / adapter-onebot`<br>`harness.config → config-file`<br>`harness.http → transport-http`<br>`harness.outbound → outbound-queue`<br>`harness.storage → storage-file / storage-sqlite`<br>`harness.system-control → system-control` | `harness.operations.alerts`<br>`harness.operations.ingress` | — |
 | [outbound-queue](../plugins/outbound-queue/src/index.ts) | 默认装配 | `harness.access → access-policy`<br>`harness.adapter → adapter-mock / adapter-onebot`<br>`harness.config → config-file`<br>`harness.storage → storage-file / storage-sqlite`<br>`harness.system-control → system-control` | `harness.outbound` | — |
 | [qq-portable](../plugins/qq-portable/src/index.ts) | 默认装配 | `harness.http → transport-http`<br>`harness.storage → storage-file / storage-sqlite` | `harness.qq-portable` | — |
 | [reminders](../plugins/reminders/src/index.ts) | 默认装配 | `harness.access → access-policy`<br>`harness.config → config-file`<br>`harness.outbound → outbound-queue`<br>`harness.storage → storage-file / storage-sqlite`<br>`harness.tools → tool-runtime` | `harness.reminders` | — |
 | [run-inspector](../plugins/run-inspector/src/index.ts) | 默认装配 | `harness.config → config-file`<br>`harness.http → transport-http` | `harness.traces` | `console-chats` |
 | [snowluma-runtime](../plugins/snowluma-runtime/src/index.ts) | 默认装配 | `harness.config → config-file`<br>`harness.http → transport-http`<br>`harness.storage → storage-file / storage-sqlite` | `harness.snowluma` | — |
+| [snowluma-status-command](../plugins/snowluma-status-command/src/index.ts) | 默认装配 | `harness.access → access-policy`<br>`harness.adapter → adapter-mock / adapter-onebot`<br>`harness.config → config-file`<br>`harness.conversation → conversation`<br>`harness.outbound → outbound-queue`<br>`harness.snowluma → snowluma-runtime` | — | — |
 | [sticker-tools](../plugins/sticker-tools/src/index.ts) | 默认装配 | `harness.adapter → adapter-mock / adapter-onebot`<br>`harness.agent → agent-basic`<br>`harness.config → config-file`<br>`harness.media → media-runtime`<br>`harness.outbound → outbound-queue`<br>`harness.storage → storage-file / storage-sqlite`<br>`harness.tools → tool-runtime` | `harness.stickers` | — |
 | [storage-file](../plugins/storage-file/src/index.ts) | 替代 SQLite | — | `harness.memory.repository`<br>`harness.storage` | — |
 | [storage-sqlite](../plugins/storage-sqlite/src/index.ts) | 默认存储 | — | `harness.memory.repository`<br>`harness.storage` | — |
@@ -66,14 +68,15 @@
 | agent-basic | `harness.system-control → system-control`<br>`harness.tool-scope → extension-system`<br>`harness.traces → run-inspector` |
 | agent-memory | `harness.traces → run-inspector` |
 | basic-tools | `harness.media → media-runtime`<br>`harness.traces → run-inspector` |
-| console-api | `@qq-harness/contracts → agent-memory`<br>`harness.access → access-policy`<br>`harness.adapter → adapter-mock / adapter-onebot`<br>`harness.conversation → conversation`<br>`harness.memory → agent-memory`<br>`harness.outbound → outbound-queue`<br>`harness.tools → tool-runtime` |
+| console-api | `@qq-harness/contracts → agent-memory`<br>`harness.access → access-policy`<br>`harness.adapter → adapter-mock / adapter-onebot`<br>`harness.conversation → conversation`<br>`harness.image-generation → image-generation`<br>`harness.memory → agent-memory`<br>`harness.outbound → outbound-queue`<br>`harness.tools → tool-runtime` |
 | container-session | `harness.container.jobs → container-jobs` |
 | conversation | `harness.operations.ingress → ops-control` |
 | extension-system | `harness.container.session → container-session` |
+| image-generation | `harness.operations.alerts → ops-control` |
 | media-runtime | `harness.network.proxy → extension-system`<br>`harness.video-frames → extension-system` |
 | model-openai | `harness.model.middleware → extension-system`<br>`harness.network.proxy → extension-system`<br>`harness.traces → run-inspector` |
 | ops-control | `harness.network.proxy → extension-system` |
-| outbound-queue | `harness.traces → run-inspector` |
+| outbound-queue | `harness.media → media-runtime`<br>`harness.traces → run-inspector` |
 | snowluma-runtime | `harness.adapter → adapter-mock / adapter-onebot` |
 | tool-runtime | `harness.tool-scope → extension-system`<br>`harness.tools.policy → extension-system`<br>`harness.traces → run-inspector` |
 | web-tools | `harness.network.proxy → extension-system` |
@@ -151,6 +154,7 @@ flowchart LR
   p_conversation -.->|"adapter"| p_adapter_onebot["adapter-onebot"]
   p_conversation -->|"agent"| p_agent_basic["agent-basic"]
   p_conversation -->|"config"| p_config_file["config-file"]
+  p_conversation -->|"outbound"| p_outbound_queue["outbound-queue"]
   p_conversation -.->|"storage"| p_storage_file["storage-file"]
   p_conversation -.->|"storage"| p_storage_sqlite["storage-sqlite"]
   p_conversation -->|"system-control"| p_system_control["system-control"]
@@ -264,6 +268,14 @@ flowchart LR
   p_snowluma_runtime -->|"http"| p_transport_http["transport-http"]
   p_snowluma_runtime -.->|"storage"| p_storage_file["storage-file"]
   p_snowluma_runtime -.->|"storage"| p_storage_sqlite["storage-sqlite"]
+  p_snowluma_status_command["snowluma-status-command"]
+  p_snowluma_status_command -->|"access"| p_access_policy["access-policy"]
+  p_snowluma_status_command -.->|"adapter"| p_adapter_mock["adapter-mock"]
+  p_snowluma_status_command -.->|"adapter"| p_adapter_onebot["adapter-onebot"]
+  p_snowluma_status_command -->|"config"| p_config_file["config-file"]
+  p_snowluma_status_command -->|"conversation"| p_conversation["conversation"]
+  p_snowluma_status_command -->|"outbound"| p_outbound_queue["outbound-queue"]
+  p_snowluma_status_command -->|"snowluma"| p_snowluma_runtime["snowluma-runtime"]
 ```
 
 ## 客户端插件依赖
@@ -298,6 +310,11 @@ flowchart LR
   p_extension_system --> p_console_chats["console-chats"]
   p_extension_system --> p_console_settings["console-settings"]
   p_extension_system --> p_console_overview["console-overview"]
+  p_image_generation["image-generation"]
+  p_image_generation --> p_console_settings["console-settings"]
+  p_image_generation --> p_console_chats["console-chats"]
+  p_image_studio["image-studio"]
+  p_image_studio --> p_console_chats["console-chats"]
   p_ops_control["ops-control"]
   p_qq_portable["qq-portable"]
   p_run_inspector["run-inspector"]

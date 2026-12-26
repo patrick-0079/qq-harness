@@ -64,16 +64,23 @@ export const systemControl = definePlugin({
     }
     const allowedMode = (owner: string, mode: string) =>
       (owner === 'agent-memory' && mode === 'memory.agent') ||
-      (owner === 'ops-control' && mode === 'ops.reply');
+      (owner === 'ops-control' && ['ops.reply', 'ops.alert'].includes(mode));
     const tickets = new Map<string, { chatKey: string; senderId: string; expires: number }>();
-    const replies = new Map<string, { run: RunContext; chatKey: string; senderId: string; text: string }>();
+    const replies = new Map<
+      string,
+      { run: RunContext; chatKey: string; senderId: string; text: string; alert?: boolean }
+    >();
     const signals = new WeakMap<AbortSignal, string>();
     let last = config.get().systemPresence!;
     let floors = (storage.state('system-control', 'watermarks') ?? {}) as Record<string, number>;
     const skip = () => {
-      for (const chat of storage.chats()) {
+      for (const chat of storage.chatKeys
+        ? storage.chatKeys().map((chatKey) => ({ chatKey }))
+        : storage.chats()) {
         const unread = storage.unread(chat.chatKey);
-        const latest = storage.messages(chat.chatKey).at(-1)?.localId ?? 0;
+        const latest = storage.lastMessageId
+          ? storage.lastMessageId(chat.chatKey)
+          : (storage.messages(chat.chatKey).at(-1)?.localId ?? 0);
         floors[chat.chatKey] = Math.max(floors[chat.chatKey] ?? 0, latest);
         storage.markRead(
           chat.chatKey,
@@ -126,13 +133,16 @@ export const systemControl = definePlugin({
         value.chatKey === chatKey &&
         value.text === text &&
         !value.run.signal.aborted &&
-        config.get().operations.privateEnabled &&
-        config.get().operations.allowedIds.includes(value.senderId) &&
+        (value.alert
+          ? config.get().operations.alerts.enabled &&
+            config.get().operations.alerts.ownerId === value.senderId
+          : config.get().operations.privateEnabled &&
+            config.get().operations.allowedIds.includes(value.senderId)) &&
         (access.withinBoundary ?? access.allowed)(chatKey, value.senderId)
       );
     };
     const service: SystemControlService = {
-      get: () => structuredClone(config.get().systemPresence!),
+      get: () => structuredClone(config.section?.('systemPresence') ?? config.get().systemPresence!),
       change(input, source, actor) {
         const value = presenceChangeSchema.parse(input),
           current = service.get();
@@ -194,6 +204,24 @@ export const systemControl = definePlugin({
       isReply: (run, chatKey, text, payload) =>
         payload === undefined && replies.get(run.id)?.run === run && assertReply(run.id, chatKey, text),
       replyId: assertReply,
+      grantAlert(run, ownerId, text) {
+        const actual = ctx.host.listRuns().find((r) => r.id === run.id && r.status === 'running');
+        const settings = config.get().operations.alerts;
+        if (
+          actual?.owner !== 'ops-control' ||
+          actual.mode !== 'ops.alert' ||
+          !settings.enabled ||
+          settings.ownerId !== ownerId
+        )
+          throw Error('运维报警授权无效');
+        const chatKey = 'private:' + ownerId;
+        if (!(access.withinBoundary ?? access.allowed)(chatKey, ownerId))
+          throw Error('报警接收人不在允许边界内');
+        replies.set(run.id, { run, chatKey, senderId: ownerId, text, alert: true });
+        return () => {
+          replies.delete(run.id);
+        };
+      },
       bindSignal(run, signal) {
         if (replies.get(run.id)?.run === run) signals.set(signal, run.id);
         return () => {

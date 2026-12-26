@@ -3,6 +3,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { definePlugin } from '@qq-harness/plugin-sdk';
 import { management } from './management.js';
+import { modelRoutes } from './models.js';
 import { redactConfigTree } from '@qq-harness/files';
 import {
   chatKeySchema,
@@ -15,12 +16,14 @@ import {
   configService,
   systemControlService,
   storageService,
+  findStoredArchive,
   adapterService,
   conversationService,
   memoryService,
   memoryAgentService,
   toolService,
   traceService,
+  imageGenerationService,
   accessService,
   hasOutboundEffect,
 } from '@qq-harness/domain';
@@ -136,6 +139,7 @@ export function consoleApi(demo: boolean) {
         return c.json({ ok: true, revision: ctx.host.revision });
       });
       api.get('/api/config', (c) => c.json(config.public()));
+      modelRoutes(ctx, api);
       api.patch('/api/config', async (c) => {
         const patch = z.record(z.string(), z.unknown()).parse(await c.req.json());
         if ('paused' in patch || 'systemPresence' in patch || 'operations' in patch)
@@ -165,7 +169,14 @@ export function consoleApi(demo: boolean) {
       });
       api.patch('/api/profiles/:chatKey', async (c) => {
         const key = chatKeySchema.parse(c.req.param('chatKey'));
-        config.saveProfile(key, await c.req.json());
+        const patch = await c.req.json();
+        if (patch.imageGeneration?.enabled === true) {
+          const images = ctx.use(imageGenerationService);
+          const status = (await images.refresh?.(key)) ?? images.status(key);
+          if (!status.global.configured || !status.chat?.configured)
+            throw Error('开启生图前请在 QQ Harness 填写全局和会话额度');
+        }
+        config.saveProfile(key, patch);
         if (!config.effective(key).online)
           storage.markRead(
             key,
@@ -253,7 +264,7 @@ export function consoleApi(demo: boolean) {
       });
       api.get('/api/runs', (c) => c.json(ctx.host.listRuns()));
       api.post('/api/archives/:id/retry', (c) => {
-        const archive = storage.archives().find((a) => a.id === c.req.param('id'));
+        const archive = findStoredArchive(storage, c.req.param('id'));
         if (!archive) throw new Error('运行档案不存在');
         if (
           archive.status !== 'failed' ||
@@ -284,7 +295,14 @@ export function consoleApi(demo: boolean) {
           } catch {
             /* 历史记录缺少详情时不能猜测触发消息 */
           }
-        const messages = storage.messages(archive.chatKey),
+        const messages = storage.message
+            ? [...new Set(ids ?? [])]
+                .flatMap((id) => {
+                  const m = storage.message!(archive.chatKey, id);
+                  return m ? [m] : [];
+                })
+                .sort((a, b) => a.localId - b.localId)
+            : storage.messages(archive.chatKey),
           selected = messages.filter(
             (m) =>
               ids?.includes(m.localId) &&
@@ -389,6 +407,7 @@ export function consoleApi(demo: boolean) {
         '/api/pause',
         '/api/plugins',
         '/api/config',
+        '/api/models',
         '/api/profiles',
         '/api/chats',
         '/api/archives',

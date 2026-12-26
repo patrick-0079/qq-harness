@@ -2,6 +2,8 @@ import { z } from 'zod';
 import type { PluginContext } from '@qq-harness/plugin-sdk';
 import {
   storageService,
+  findStoredMessage,
+  visibleMessagePage,
   adapterService,
   toolService,
   configService,
@@ -20,6 +22,48 @@ const parameters = (properties: Record<string, unknown>, required: string[] = []
   required,
   additionalProperties: false,
 });
+function detailMetadata(value: unknown): unknown {
+  let remaining = 12000,
+    nodes = 0;
+  const visit = (item: unknown, depth: number): unknown => {
+    if (++nodes > 256 || depth > 5 || remaining <= 0) return '[已省略，按消息ID使用专用媒体或转发工具]';
+    if (typeof item === 'string') {
+      if (/^(?:data:[^,]*;base64,|base64:\/\/)/i.test(item)) return '[媒体编码已省略，请使用专用媒体工具]';
+      const text = item.slice(0, Math.min(1000, remaining));
+      remaining -= text.length;
+      return text.length < item.length ? text + '…[已截断]' : text;
+    }
+    if (Array.isArray(item)) {
+      const result: unknown[] = [];
+      for (const value of item.slice(0, 32)) {
+        if (nodes >= 256 || remaining <= 0) {
+          result.push('[已截断]');
+          break;
+        }
+        result.push(visit(value, depth + 1));
+      }
+      return result;
+    }
+    if (item && typeof item === 'object') {
+      const result: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(item).slice(0, 32)) {
+        if (nodes >= 256 || remaining <= 0) {
+          result.__truncated = true;
+          break;
+        }
+        remaining -= Math.min(key.length, 80);
+        Object.defineProperty(result, key.slice(0, 80), {
+          value: visit(value, depth + 1),
+          enumerable: true,
+          configurable: true,
+        });
+      }
+      return result;
+    }
+    return item;
+  };
+  return visit(value, 0);
+}
 export function registerQueries(ctx: PluginContext) {
   const tools = ctx.use(toolService),
     storage = ctx.use(storageService),
@@ -27,7 +71,7 @@ export function registerQueries(ctx: PluginContext) {
     config = ctx.use(configService),
     access = ctx.use(accessService);
   const find = (chatKey: string, id: string) => {
-    const m = storage.messages(chatKey).find((m) => m.id === id || String(m.localId) === id);
+    const m = findStoredMessage(storage, chatKey, id);
     if (!m) throw new Error('当前会话找不到该消息，请使用聊天记录中的消息 ID');
     if (!m.self) access.assert(chatKey, m.senderId);
     return m;
@@ -69,13 +113,17 @@ export function registerQueries(ctx: PluginContext) {
         })
         .parse(args),
     execute: async (c, value) => {
-      const a = value as { limit: number; offset: number },
-        list = storage
-          .messages(c.chatKey)
-          .filter((m) => m.self || access.allowed(c.chatKey, m.senderId));
-      const messages = list
-        .slice(Math.max(0, list.length - a.offset - a.limit), Math.max(0, list.length - a.offset))
-        .map(summary);
+      const a = value as { limit: number; offset: number };
+      const messages = (
+        await visibleMessagePage(
+          storage,
+          c.chatKey,
+          (m) => m.self || access.allowed(c.chatKey, m.senderId),
+          a.limit,
+          a.offset,
+          c.run.signal,
+        )
+      ).map(summary);
       return { count: messages.length, messages };
     },
   });
@@ -88,9 +136,7 @@ export function registerQueries(ctx: PluginContext) {
     description: '读取当前会话已记录消息，包含发送者、正文、引用及媒体。',
     parameters: parameters({ messageId: { type: 'string' } }, ['messageId']),
     parse: (args) => {
-      const input = z
-        .object({ messageId: z.string().optional(), id: z.string().optional() })
-        .parse(args);
+      const input = z.object({ messageId: z.string().optional(), id: z.string().optional() }).parse(args);
       return {
         messageId: z
           .string()
@@ -100,7 +146,11 @@ export function registerQueries(ctx: PluginContext) {
     },
     execute: async (c, value) => {
       const m = find(c.chatKey, (value as { messageId: string }).messageId);
-      return { ...summary(m), reply: m.metadata?.reply, metadata: m.metadata };
+      return {
+        ...summary(m),
+        reply: detailMetadata(m.metadata?.reply),
+        metadata: detailMetadata(m.metadata),
+      };
     },
   });
   tools.register(ctx, {
@@ -108,17 +158,20 @@ export function registerQueries(ctx: PluginContext) {
     name: 'get_active_members',
     displayName: '查看活跃群友',
     category: 'query',
-    description: '按当前会话近期消息统计活跃成员，不编造未出现的 QQ 号。',
+    description: '按当前会话最近1000条获准用户消息统计活跃成员，不编造未出现的 QQ 号。',
     parameters: parameters({ limit: { type: 'integer' } }),
     parse: (a) => z.object({ limit: z.number().int().min(1).max(20).default(10) }).parse(a),
     execute: async (c, a) => {
-      const members = new Map<
-        string,
-        { userId: string; name: string; count: number; lastAt: number }
-      >();
-      for (const m of storage
-        .messages(c.chatKey)
-        .filter((m) => !m.self && access.allowed(c.chatKey, m.senderId))) {
+      const members = new Map<string, { userId: string; name: string; count: number; lastAt: number }>();
+      const sampled = await visibleMessagePage(
+        storage,
+        c.chatKey,
+        (m) => !m.self && access.allowed(c.chatKey, m.senderId),
+        1000,
+        0,
+        c.run.signal,
+      );
+      for (const m of sampled) {
         const old = members.get(m.senderId);
         members.set(m.senderId, {
           userId: m.senderId,
@@ -128,6 +181,7 @@ export function registerQueries(ctx: PluginContext) {
         });
       }
       return {
+        sampledMessages: sampled.length,
         members: [...members.values()]
           .sort((a, b) => b.lastAt - a.lastAt)
           .slice(0, (a as { limit: number }).limit)
@@ -155,28 +209,30 @@ export function registerQueries(ctx: PluginContext) {
         ...new Set([
           ...cfg.admissions,
           ...Object.keys(cfg.profiles),
-          ...storage.chats().map((c) => c.chatKey),
+          ...(storage.chatKeys?.() ?? storage.chats().map((c) => c.chatKey)),
         ]),
       ]
         .filter((k) => access.allowed(k))
-        .sort(
-          (a, b) =>
-            (storage.messages(b).at(-1)?.timestamp ?? 0) -
-            (storage.messages(a).at(-1)?.timestamp ?? 0),
-        )
+        .map((key) => ({
+          key,
+          last:
+            storage.historyTextMessages?.(key, { limit: 1, includeUnread: true })[0] ??
+            (!storage.historyTextMessages ? storage.messages(key).at(-1) : undefined),
+        }))
+        .sort((a, b) => (b.last?.timestamp ?? 0) - (a.last?.timestamp ?? 0))
         .slice(0, (a as { limit: number }).limit);
       return {
         count: keys.length,
-        chats: keys.map((key) => ({
+        chats: keys.map(({ key, last }) => ({
           chatKey: key,
           name: cfg.chatMeta[key]?.alias || obj(storage.state('console', 'chat-names'))[key] || key,
           online: config.effective(key).online,
-          lastActive: storage.messages(key).at(-1)?.timestamp
-            ? new Date(storage.messages(key).at(-1)!.timestamp).toLocaleString('zh-CN', {
+          lastActive: last?.timestamp
+            ? new Date(last.timestamp).toLocaleString('zh-CN', {
                 hour12: false,
               })
             : '',
-          recentText: storage.messages(key).at(-1)?.text.slice(0, 30) ?? '',
+          recentText: last?.text.slice(0, 30) ?? '',
         })),
       };
     },
@@ -238,8 +294,7 @@ export function registerQueries(ctx: PluginContext) {
           refresh: z.boolean().default(false),
         })
         .parse(a);
-      if (!v.messageId && !v.id && !v.recordId)
-        throw new Error('请填写 messageId 或本轮发现的 recordId');
+      if (!v.messageId && !v.id && !v.recordId) throw new Error('请填写 messageId 或本轮发现的 recordId');
       return { ...v, messageId: v.messageId ?? v.id };
     },
     execute: async (c, value) => {
@@ -285,8 +340,7 @@ export function registerQueries(ctx: PluginContext) {
         rootNodes = fetched.nodes;
       }
       const raw =
-        rootNodes ??
-        forwardNodes(await adapter.query('get_forward_msg', { id: recordId }, c.run.signal));
+        rootNodes ?? forwardNodes(await adapter.query('get_forward_msg', { id: recordId }, c.run.signal));
       if (!raw.length) throw new Error('转发为空或已过期');
       let chars = 0;
       const media: MessageSegment[] = [];
@@ -305,9 +359,7 @@ export function registerQueries(ctx: PluginContext) {
           if (part.type === 'image') media.push(part);
         }
         const rawText = parts.length
-          ? parts
-              .map((p) => (p.type === 'text' ? String(p.data.text ?? '') : `[${p.type}]`))
-              .join('')
+          ? parts.map((p) => (p.type === 'text' ? String(p.data.text ?? '') : `[${p.type}]`)).join('')
           : String(node.content ?? node.raw_message ?? '');
         const text = rawText.slice(0, Math.max(0, 6000 - chars));
         chars += text.length;
@@ -348,7 +400,7 @@ export function registerQueries(ctx: PluginContext) {
       };
       if (state.root && depth === 0) state.cache.set(state.root.id, result);
       if (state.root && storage.updateMessage) {
-        const root = storage.messages(c.chatKey).find((m) => m.localId === state.root!.localId)!;
+        const root = storage.message?.(c.chatKey, state.root!.localId) ?? find(c.chatKey, state.root!.id);
         const metadata = { ...root.metadata },
           direct = recordedSegments(root).some((s) => s.type === 'forward');
         metadata.originalText ??= root.text;

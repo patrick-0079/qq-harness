@@ -62,11 +62,16 @@ export interface PublicFetchOptions {
   allowPrivate?: boolean;
   truncate?: boolean;
 }
-export async function publicFetch(raw: string, options: PublicFetchOptions = {}): Promise<Response> {
-  const signal = AbortSignal.any([
-    options.signal ?? new AbortController().signal,
-    AbortSignal.timeout(30000),
-  ]);
+export function publicFetch(raw: string, options: PublicFetchOptions = {}): Promise<Response> {
+  return fetchWithAddressValidation(raw, options);
+}
+async function fetchWithAddressValidation(
+  raw: string,
+  options: PublicFetchOptions,
+  signal = options.signal
+    ? AbortSignal.any([options.signal, AbortSignal.timeout(30000)])
+    : AbortSignal.timeout(30000),
+): Promise<Response> {
   let target = raw;
   let headers = options.headers ?? {};
   let method = options.method ?? 'GET';
@@ -155,9 +160,36 @@ export async function publicFetch(raw: string, options: PublicFetchOptions = {})
 
 /** Trusted administrator model/search endpoints may be private. End-user page
  * fetches continue through publicFetch's public-address checks on every hop. */
-export async function configuredFetch(raw: string | URL | Request, init: RequestInit = {}, proxy?: PublicFetchOptions['proxy']) {
+export async function configuredFetch(
+  raw: string | URL | Request,
+  init: RequestInit = {},
+  proxy?: NonNullable<PublicFetchOptions['proxy']> & { resolveThroughProxy?: boolean },
+) {
   if (!proxy) return fetch(raw, init);
   const url = typeof raw === 'string' ? raw : raw instanceof URL ? raw.href : raw.url;
   if (init.body != null && typeof init.body !== 'string' && !(init.body instanceof Uint8Array)) throw Error('代理请求体只支持文本或字节数组');
-  return publicFetch(url, { allowPrivate: true, proxy, method: init.method, headers: Object.fromEntries(new Headers(init.headers)), signal: init.signal ?? undefined, body: init.body as string | Uint8Array | undefined });
+  const origin = new URL(url).origin;
+  const resolveThroughProxy = proxy.mode === 'always' && proxy.resolveThroughProxy;
+  return fetchWithAddressValidation(url, {
+    allowPrivate: true,
+    proxy,
+    method: init.method,
+    headers: Object.fromEntries(new Headers(init.headers)),
+    signal: init.signal ?? undefined,
+    body: init.body as string | Uint8Array | undefined,
+    // An explicit channel proxy owns DNS for its administrator-configured endpoint.
+    // Public web fetches and legacy proxy settings still pin locally resolved addresses.
+    ...(resolveThroughProxy
+      ? {
+          validate: async (rawUrl) => {
+            const target = new URL(rawUrl);
+            if (!['http:', 'https:'].includes(target.protocol) || target.username || target.password)
+              throw new Error('仅允许无凭据的 HTTP(S) 地址');
+            if (target.origin !== origin || (init.redirect === 'error' && target.href !== url))
+              throw new Error('模型渠道请求发生了未允许的重定向');
+            return { url: target, address: target.hostname.replace(/^\[|\]$/g, '') };
+          },
+        }
+      : {}),
+  }, resolveThroughProxy ? init.signal ?? undefined : undefined);
 }

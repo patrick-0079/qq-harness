@@ -11,6 +11,7 @@ import {
   mediaService,
   outboundService,
   storageService,
+  findStoredMessage,
   toolService,
 } from '@qq-harness/domain';
 import sharp from 'sharp';
@@ -46,7 +47,7 @@ export function registerMedia(ctx: PluginContext) {
     return api?.vision !== false;
   };
   const message = (chatKey: string, id: string) => {
-    const value = storage.messages(chatKey).find((m) => m.id === id || String(m.localId) === id);
+    const value = findStoredMessage(storage, chatKey, id);
     if (value && !value.self) ctx.use(accessService).assert(chatKey, value.senderId);
     if (!value) throw new Error('当前会话没有该消息，请先查询聊天记录');
     return value;
@@ -58,7 +59,7 @@ export function registerMedia(ctx: PluginContext) {
     category: 'query',
     available: vision,
     description:
-      '查看当前会话已记录消息（含已展开转发）的图片。返回真正的多模态图片输入，不接受其他会话或任意路径。',
+      '查看并保存当前会话已记录消息（含已展开转发）的原图。返回多模态预览及每张图的assetId，可直接用于generate_image，不接受其他会话或任意路径。',
     parameters: {
       type: 'object',
       properties: { messageId: { type: 'string' } },
@@ -82,6 +83,7 @@ export function registerMedia(ctx: PluginContext) {
         { type: 'text', text: `消息 #${m.id}，共 ${refs.length} 张图片：` },
       ];
       let loaded = 0;
+      const assets: { imageIndex: number; assetId: string }[] = [];
       const errors: string[] = [];
       for (const ref of refs.slice(0, 12)) {
         c.run.assertActive();
@@ -89,6 +91,7 @@ export function registerMedia(ctx: PluginContext) {
           const raw = await media.image(c.chatKey, m.localId, ref.index, c.run.signal),
             image = await modelImage(raw.bytes, raw.mime);
           content.push(imageParts(image.bytes, image.mime));
+          if (raw.assetId) { assets.push({ imageIndex: ref.index, assetId: raw.assetId }); content.push({ type: 'text', text: `图片 ${ref.index + 1} 的 assetId：${raw.assetId}` }); }
           loaded++;
         } catch (e) {
           c.run.signal.throwIfAborted();
@@ -104,6 +107,7 @@ export function registerMedia(ctx: PluginContext) {
         });
       return {
         content,
+        assets,
         ...(!loaded
           ? {
               isError: true,
@@ -162,12 +166,14 @@ export function registerMedia(ctx: PluginContext) {
         browseLocked: true,
         maxBytes: Math.max(1, Number(opt.maxBytesMB) || 5) * 1024 * 1024,
       });
+      const asset = await media.saveImage(c.chatKey, image, { kind: 'web', key: v.url, label: '已获取网图' }, c.run.signal);
       if (v.preview) {
         st.previews++;
         st.previewed.add(v.url);
         return {
+          assetId: asset.id,
           content: [
-            { type: 'text', text: v.note || '图片预览（尚未发送）' },
+            { type: 'text', text: `${v.note || '图片预览（尚未发送）'}。已保存原图 assetId=${asset.id}，可用于图生图。` },
             imageParts(image.bytes, image.mime),
           ],
         };
@@ -191,7 +197,7 @@ export function registerMedia(ctx: PluginContext) {
         c.sent++;
         st.sent++;
       }
-      return { sent: true, messageId: r.id, duplicate: r.duplicate };
+      return { sent: true, messageId: r.id, duplicate: r.duplicate, assetId: asset.id };
     },
   });
   tools.register(ctx, {
@@ -199,8 +205,7 @@ export function registerMedia(ctx: PluginContext) {
     name: 'fetch_avatar',
     displayName: '查看头像',
     category: 'query',
-    available: vision,
-    description: '按数字 QQ 号查看公开头像，作为多模态图片输入返回。',
+    description: '按数字 QQ 号获取公开头像并在当前会话保存原图，返回assetId可直接用于generate_image图生图。图片识别开启时也返回多模态预览。',
     parameters: {
       type: 'object',
       properties: { userId: { type: 'string' } },
@@ -221,7 +226,7 @@ export function registerMedia(ctx: PluginContext) {
         source = '';
       const failures: string[] = [];
       const download = async (url: string) => {
-        const value = await media.fetchImage(url, c.run.signal);
+        const value = await media.fetchImage(url, c.run.signal, { refresh: true });
         const size = await sharp(value.bytes, {
           limitInputPixels: 100_000_000,
         }).metadata();
@@ -267,14 +272,37 @@ export function registerMedia(ctx: PluginContext) {
             failures.push(String(error));
           }
       if (!image) throw new Error('头像获取失败：' + failures.join('；'));
-      image = await modelImage(image.bytes, image.mime);
+      const asset = await media.saveImage(c.chatKey, image, { kind: 'avatar', key: userId, userId, label: `QQ ${userId} 的头像` }, c.run.signal);
+      const preview = vision(c.chatKey) ? await modelImage(image.bytes, image.mime) : undefined;
       return {
         content: [
-          { type: 'text', text: `QQ ${userId} 的头像（来源：${source}）` },
-          imageParts(image.bytes, image.mime),
+          { type: 'text', text: `QQ ${userId} 的头像（来源：${source}），原图已保存，assetId=${asset.id}。可调用 generate_image({assetId:"${asset.id}",prompt:"…"}) 图生图。` },
+          ...(preview ? [imageParts(preview.bytes, preview.mime)] : []),
         ],
+        assetId: asset.id,
+        width: asset.width,
+        height: asset.height,
         avatarUrl,
       };
+    },
+  });
+  const assetQuery = z.object({ kind: z.enum(['message', 'avatar', 'web', 'studio', 'video-frame', 'upload']).optional(), limit: z.number().int().min(1).max(100).default(30) }).strict();
+  tools.register(ctx, {
+    builtinQQ: true, name: 'list_image_assets', displayName: '查询已保存图片', category: 'query',
+    description: '列出当前会话已保存的原图资源，包括消息图片、头像、网图、工坊图片与视频帧。返回的assetId可用于generate_image，支持跨轮复用；不会读取其他会话。',
+    parameters: z.toJSONSchema(assetQuery), parse: a => assetQuery.parse(a),
+    execute: async (c, a) => ({ assets: media.imageAssets(c.chatKey, a as z.infer<typeof assetQuery>) }),
+  });
+  const assetInput = z.object({ assetId: z.string().uuid() }).strict();
+  tools.register(ctx, {
+    builtinQQ: true, name: 'get_image_asset', displayName: '查看已保存图片', category: 'query',
+    description: '按assetId查看当前会话保存的原图；原图可用于图生图，开启图片识别时返回多模态预览。',
+    parameters: z.toJSONSchema(assetInput), parse: a => assetInput.parse(a),
+    execute: async (c, a) => {
+      const assetId = (a as z.infer<typeof assetInput>).assetId;
+      const raw = await media.assetImage(c.chatKey, assetId, c.run.signal);
+      const preview = vision(c.chatKey) ? await modelImage(raw.bytes, raw.mime) : undefined;
+      return { assetId, content: [{ type: 'text', text: `已保存图片 assetId=${assetId}` }, ...(preview ? [imageParts(preview.bytes, preview.mime)] : [])] };
     },
   });
   tools.register(ctx, {

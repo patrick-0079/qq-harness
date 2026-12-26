@@ -13,7 +13,6 @@ import {
   storageService,
   adapterService,
 } from '@qq-harness/domain';
-import { extensionService } from '@qq-harness/extension-compat';
 const source = fileURLToPath(new URL('../../backup/source/skills/scheduled-task', import.meta.url)),
   cleanups: (() => unknown | Promise<unknown>)[] = [];
 afterEach(async () => {

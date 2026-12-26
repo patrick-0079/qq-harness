@@ -9,14 +9,17 @@ import {
   accessService,
   outboundService,
   storageService,
+  mediaService,
   traceService,
   isChatDelivery,
+  findStoredMessage,
   type OutboundPayload,
   type OutboundAttempt,
 } from '@qq-harness/domain';
 import type { RunContext } from '@qq-harness/plugin-sdk';
 import { chatKeySchema } from '@qq-harness/contracts';
 import { redactKnownSecrets } from '@qq-harness/files';
+import { chatRateLimit } from './chat-rate-limit.js';
 
 export const outboundQueue = definePlugin({
   id: 'outbound-queue',
@@ -34,6 +37,9 @@ export const outboundQueue = definePlugin({
       access = ctx.use(accessService),
       storage = ctx.use(storageService);
     const control = ctx.use(systemControlService);
+    const rateLimit = chatRateLimit(config, storage, (chatKey) =>
+      ctx.host.publish('conversation.rate-limit.changed', { chatKey }),
+    );
     const chains = new Map<string, Promise<unknown>>();
     const recent = new Map<string, { timestamp: number; id: string }>();
     const times = new Map<string, number[]>();
@@ -83,7 +89,13 @@ export const outboundQueue = definePlugin({
       },
       0,
     );
-    const send = (run: RunContext, chatKey: string, text: string, message?: OutboundPayload) => {
+    const send = (
+      run: RunContext,
+      chatKey: string,
+      text: string,
+      message?: OutboundPayload,
+      partKey?: string,
+    ) => {
       run.assertActive();
       ctx.assertActive();
       if (!control.isReply(run, chatKey, text, message)) control.assertBusiness();
@@ -127,7 +139,7 @@ export const outboundQueue = definePlugin({
                 })
                 .strict()
                 .parse(message.reaction),
-              record = storage.messages(chatKey).find((m) => m.id === value.messageId);
+              record = findStoredMessage(storage, chatKey, value.messageId, true);
             if (!chatKey.startsWith('group:') || !record)
               throw new Error('表情回应必须指向当前群已记录消息及有效表情');
             if (!record.self) access.assert(chatKey, record.senderId);
@@ -136,9 +148,17 @@ export const outboundQueue = definePlugin({
             ...config.get().send,
             ...(controlReply ? { minIntervalMs: 0, maxIntervalMs: 0, byLengthMs: 0 } : {}),
           };
-          const key = `${chatKey}:${text}:${message ? JSON.stringify(message) : ''}`;
-          const old = recent.get(key);
+          // Keep only the digest in the dedupe map; an image can otherwise remain as megabytes of key text.
+          const key = createHash('sha256')
+            .update(`${chatKey}:${text}:${message ? JSON.stringify(message) : ''}`)
+            .digest('hex');
+          // Equal chunks at different positions are intentional. Keep the physical
+          // digest for unknown-delivery protection even when the split changes.
+          const dedupeKey = partKey ? `${partKey}:${key}` : key;
+          const old = recent.get(dedupeKey);
           if (old && Date.now() - old.timestamp < cfg.dedupeMs) return { id: old.id, duplicate: true };
+          if (!controlReply && isChatDelivery(message) && rateLimit.status(chatKey).limited)
+            throw Error('会话发送限流，额度恢复后自动消费堆积消息，停止发送或重试');
           const initialBudget = isChatDelivery(message) ? budgetFor(run.id) : undefined;
           if (initialBudget && (initialBudget.exceeded || initialBudget.used >= initialBudget.limit)) {
             initialBudget.exceeded = true;
@@ -163,7 +183,7 @@ export const outboundQueue = definePlugin({
           await ctx.points.guard('outbound.before', { chatKey, text, runId: run.id }, signal);
           assert();
           if (message && !adapter.sendPayload) throw new Error('当前适配器不支持媒体发送');
-          const hash = createHash('sha256').update(key).digest('hex'),
+          const hash = key,
             recorded = storage.state('outbound-attempts', run.id) ?? [];
           if (!Array.isArray(recorded)) throw new Error('发送审计记录损坏，已停止发送');
           const attempts = recorded as OutboundAttempt[];
@@ -191,8 +211,26 @@ export const outboundQueue = definePlugin({
               `已达到本轮回复消息上限：最多 ${budget.limit} 条（已发送或结果待确认 ${budget.used} 条）。不要继续发送或重试。`,
             );
           }
+          const rateReservation =
+            !controlReply && isChatDelivery(message)
+              ? rateLimit.reserve(chatKey, attempt.id)
+              : { refund() {}, settle() {} };
           attempts.push(attempt);
-          storage.setState('outbound-attempts', run.id, attempts);
+          try {
+            storage.setState('outbound-attempts', run.id, attempts);
+          } catch (error) {
+            rateReservation.refund();
+            throw error;
+          }
+          const finishAttempt = () => {
+            // Other chat chains can append or finish attempts during the adapter await.
+            const latest = storage.state('outbound-attempts', run.id);
+            if (!Array.isArray(latest)) throw new Error('发送审计记录损坏');
+            const index = latest.findIndex((row) => row?.id === attempt.id);
+            if (index < 0) throw new Error('发送审计记录缺失');
+            latest[index] = attempt;
+            storage.setState('outbound-attempts', run.id, latest);
+          };
           // Reserve before yielding to the adapter, including concurrent child
           // operations. Unknown delivery consumes a slot until the run ends.
           if (budget) budget.used++;
@@ -211,11 +249,13 @@ export const outboundQueue = definePlugin({
             );
             attempt.status = definite ? 'failed' : 'unknown';
             if (definite && budget) budget.used--;
+            if (definite) rateReservation.refund();
             attempt.error = String(
               redactKnownSecrets(error instanceof Error ? error.message : String(error), config.get()),
             );
             try {
-              storage.setState('outbound-attempts', run.id, attempts);
+              if (!definite) rateReservation.settle();
+              finishAttempt();
             } catch {
               ctx.log('发送结果记录保存失败');
             }
@@ -240,7 +280,8 @@ export const outboundQueue = definePlugin({
           attempt.messageId = result.id;
           let warning: string | undefined;
           try {
-            storage.setState('outbound-attempts', run.id, attempts);
+            rateReservation.settle();
+            finishAttempt();
           } catch {
             warning = '消息已成功发送，但本地发送结果保存失败';
             ctx.log(warning);
@@ -248,12 +289,56 @@ export const outboundQueue = definePlugin({
           history = history.filter((timestamp) => Date.now() - timestamp < 3600000);
           history.push(Date.now());
           times.set(chainKey, history);
-          recent.set(key, { timestamp: Date.now(), id: result.id });
-          for (const [candidate, value] of recent)
-            if (Date.now() - value.timestamp > cfg.dedupeMs) recent.delete(candidate);
+          const now = Date.now();
+          // Reinsertion keeps the map ordered by successful delivery time.
+          recent.delete(dedupeKey);
+          if (cfg.dedupeMs > 0) recent.set(dedupeKey, { timestamp: now, id: result.id });
+          for (const [candidate, value] of recent) {
+            if (now - value.timestamp < cfg.dedupeMs) break;
+            recent.delete(candidate);
+          }
           // 发送已发生就必须记账，即使取消恰好发生在网络响应之后。
           if (isChatDelivery(message))
             try {
+              let archived = message;
+              if (message && 'segments' in message) {
+                const segments = [];
+                for (const [index, segment] of message.segments.entries()) {
+                  const reference = String(segment.data.file ?? segment.data.url ?? '');
+                  if (
+                    segment.type === 'image' &&
+                    /^(?:base64:\/\/|data:image\/[^,]+;base64,)/iu.test(reference)
+                  ) {
+                    try {
+                      const media = ctx.use(mediaService);
+                      const bytes = await media.fetchImage(reference, ctx.signal);
+                      const asset = await media.saveImage(
+                        chatKey,
+                        bytes,
+                        {
+                          kind: 'message',
+                          key: `outbound:${result.id}:${index}`,
+                          messageId: result.id,
+                          imageIndex: index,
+                          label: '已发送图片',
+                        },
+                        ctx.signal,
+                      );
+                      const { file: _file, url: _url, ...data } = segment.data;
+                      segments.push({
+                        ...segment,
+                        data: { ...data, assetId: asset.id, file: `asset://${asset.id}` },
+                      });
+                      continue;
+                    } catch {
+                      // Delivery is already committed. Preserve the original if the optional media store fails.
+                      ctx.log('图片资源归档失败，保留原消息以便恢复');
+                    }
+                  }
+                  segments.push(segment);
+                }
+                archived = { ...message, segments };
+              }
               storage.append(
                 {
                   id: result.id,
@@ -266,7 +351,7 @@ export const outboundQueue = definePlugin({
                   metadata: {
                     outboundRunId: run.id,
                     selfId: adapter.identity?.().id || undefined,
-                    ...(message ? { outbound: message } : {}),
+                    ...(archived ? { outbound: archived } : {}),
                   },
                 },
                 true,
@@ -304,6 +389,7 @@ export const outboundQueue = definePlugin({
       return task;
     };
     ctx.provide(outboundService, {
+      rateLimitStatus: rateLimit.status,
       openReplyBudget: (run, limit) => {
         run.assertActive();
         z.number().int().min(1).max(100).parse(limit);
@@ -322,22 +408,25 @@ export const outboundQueue = definePlugin({
       send: async (run, chatKey, text) => {
         if (control.isReply(run, chatKey, text)) return send(run, chatKey, text);
         const size = config.get().send.hardSplitAt;
-        if (!size || Array.from(text).length <= size) return send(run, chatKey, text);
-        const characters = Array.from(text),
-          parts: string[] = [];
-        while (characters.length) {
-          let cut = Math.min(size, characters.length);
-          if (cut < characters.length) {
-            const line = characters.slice(0, cut).lastIndexOf('\n');
-            if (line > cut * 0.6) cut = line + 1;
+        if (!size || text.length <= size) return send(run, chatKey, text);
+        const characters = Array.from(text);
+        if (characters.length <= size) return send(run, chatKey, text);
+        const group = createHash('sha256').update(text).digest('hex');
+        const parts: string[] = [];
+        for (let start = 0; start < characters.length;) {
+          let end = Math.min(start + size, characters.length);
+          if (end < characters.length) {
+            const line = characters.slice(start, end).lastIndexOf('\n');
+            if (line > size * 0.6) end = start + line + 1;
           }
-          parts.push(characters.splice(0, cut).join(''));
+          parts.push(characters.slice(start, end).join(''));
+          start = end;
         }
         const results: import('@qq-harness/domain').OutboundResult[] = [],
           failedParts: { index: number; text: string; error: string }[] = [];
         for (const [index, part] of parts.entries())
           try {
-            results.push(await send(run, chatKey, part));
+            results.push(await send(run, chatKey, part, undefined, `${group}:${index}`));
           } catch (e) {
             run.signal.throwIfAborted();
             failedParts.push({
@@ -365,6 +454,7 @@ export const outboundQueue = definePlugin({
           Array.from(text).length <= size
         )
           return send(run, chatKey, text, message);
+        const group = createHash('sha256').update(JSON.stringify(message)).digest('hex');
         const parts: import('@qq-harness/domain').MessageSegment[][] = [];
         let current: import('@qq-harness/domain').MessageSegment[] = [],
           used = 0;
@@ -380,10 +470,12 @@ export const outboundQueue = definePlugin({
             continue;
           }
           const chars = Array.from(String(segment.data.text ?? ''));
-          while (chars.length) {
+          for (let start = 0; start < chars.length;) {
             if (used >= size) flush();
-            const part = chars.splice(0, size - used).join('');
-            used += Array.from(part).length;
+            const end = Math.min(start + size - used, chars.length);
+            const part = chars.slice(start, end).join('');
+            used += end - start;
+            start = end;
             current.push({ type: 'text', data: { text: part } });
           }
         }
@@ -397,7 +489,7 @@ export const outboundQueue = definePlugin({
               .map((s) => String(s.data.text))
               .join('') || '[提及成员]';
           try {
-            results.push(await send(run, chatKey, body, { segments }));
+            results.push(await send(run, chatKey, body, { segments }, `${group}:${index}`));
           } catch (error) {
             run.signal.throwIfAborted();
             failedParts.push({

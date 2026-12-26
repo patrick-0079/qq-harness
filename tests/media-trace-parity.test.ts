@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { createApplication } from '../apps/server/src/app.js';
 import {
   mediaService,
@@ -57,17 +57,15 @@ test('真实 mock agent 记录提示词、工具参数结果，压缩持久化�
   app.runtime
     .use(configService)
     .patch({ model: { apiKey: 'trace-fixture-key' }, defaults: { persona: '不要泄露 trace-fixture-key' } });
-  await app.runtime
-    .use(conversationService)
-    .ingest({
-      id: 'trace',
-      chatKey: 'group:1',
-      senderId: '2',
-      senderName: '测试',
-      text: '轨迹测试',
-      atMe: true,
-      timestamp: Date.now(),
-    });
+  await app.runtime.use(conversationService).ingest({
+    id: 'trace',
+    chatKey: 'group:1',
+    senderId: '2',
+    senderName: '测试',
+    text: '轨迹测试',
+    atMe: true,
+    timestamp: Date.now(),
+  });
   let archives = app.runtime.use(storageService).archives();
   const deadline = Date.now() + 5000;
   while (!archives.length && Date.now() < deadline) {
@@ -84,8 +82,8 @@ test('真实 mock agent 记录提示词、工具参数结果，压缩持久化�
   expect(JSON.stringify(trace)).not.toContain('trace-fixture-key');
   expect(JSON.stringify(trace)).toContain('[REDACTED]');
   expect((await app.app.request(`http://127.0.0.1/api/run-details/${id}`)).status).toBe(200);
-  expect(fs.readdirSync(path.join(app.dataDir, 'run-details')).some((f) => f.endsWith('.json.gz'))).toBe(
-    true,
+  await vi.waitFor(() =>
+    expect(fs.existsSync(path.join(app.dataDir, 'run-details', id + '.json.gz'))).toBe(true),
   );
   await app.stop();
   const next = await createApplication({

@@ -8,6 +8,7 @@ import {
   storageService,
   outboundService,
   adapterService,
+  conversationService,
 } from '@qq-harness/domain';
 import {
   chatKeySchema,
@@ -15,8 +16,8 @@ import {
   providerSchema,
   compareChatNames,
   type ChatDirectoryEntry,
-  type StoredMessage,
   type PageResult,
+  type Archive,
 } from '@qq-harness/contracts';
 
 export function management(ctx: PluginContext, api: Hono) {
@@ -57,6 +58,12 @@ export function management(ctx: PluginContext, api: Hono) {
       .map((chatKey) => {
         const row = existing.get(chatKey),
           meta = cfg.chatMeta[chatKey];
+        let rateLimit: ChatDirectoryEntry['rateLimit'] = null;
+        try {
+          rateLimit = ctx.use(conversationService).rateLimitSnapshot?.(chatKey) ?? null;
+        } catch {
+          // A disabled provider or one corrupt counter must not hide the directory.
+        }
         return {
           chatKey,
           alias: meta?.alias ?? '',
@@ -80,6 +87,7 @@ export function management(ctx: PluginContext, api: Hono) {
           messages: row?.messages ?? 0,
           unread: row?.unread ?? 0,
           lastText: row?.lastText ?? '',
+          rateLimit,
         };
       })
       .sort(
@@ -269,9 +277,8 @@ export function management(ctx: PluginContext, api: Hono) {
       202,
     );
   });
-  api.get('/api/chats/:chatKey/stats', (c) => {
-    const keys = scope(c.req.param('chatKey')),
-      records = storage.archives().filter((a) => keys.includes(a.chatKey));
+  api.get('/api/chats/:chatKey/stats', async (c) => {
+    const keys = scope(c.req.param('chatKey'));
     const raw = storage.messageMetrics?.(keys),
       fallback = raw ? [] : keys.flatMap((key) => storage.messages(key));
     const totals = raw ?? {
@@ -282,51 +289,71 @@ export function management(ctx: PluginContext, api: Hono) {
     };
     const tools: Record<string, number> = {},
       reasons: Record<string, number> = {};
-    for (const a of records) {
-      for (const event of a.trace)
-        if (event.type === 'tool') {
-          const name = event.text.split(':')[0] ?? 'unknown';
-          tools[name] = (tools[name] ?? 0) + 1;
-        }
-      if (a.sent === 0 && a.reason) reasons[a.reason] = (reasons[a.reason] ?? 0) + 1;
-    }
-    const usage = records.reduce(
-      (v, a) => ({
-        input: v.input + a.usage.input,
-        output: v.output + a.usage.output,
-      }),
-      { input: 0, output: 0 },
-    );
-    const measured = records.filter((a) => a.usage.input + a.usage.output > 0);
-    const models = records.flatMap((a) => a.usage.models ?? []);
-    const currencies = [...new Set(models.map((m) => m.currency))];
-    const knownCost =
-      measured.length > 0 &&
-      measured.every((a) => a.usage.models?.length && a.usage.models.every((m) => m.cost !== null)) &&
-      currencies.length === 1;
     const now = Date.now(),
       ranges = {
         today: new Date(new Date().setHours(0, 0, 0, 0)).getTime(),
         week: now - 7 * 86400000,
         month: now - 30 * 86400000,
       };
+    const usage = { input: 0, output: 0 },
+      models: NonNullable<Archive['usage']['models']> = [],
+      periods: Record<string, number> = { today: 0, week: 0, month: 0 };
+    let runCount = 0,
+      durationMs = 0,
+      measured = 0,
+      priced = true;
+    const consume = (
+      a: Pick<Archive, 'id' | 'startedAt' | 'endedAt' | 'sent' | 'reason' | 'trace' | 'usage'>,
+    ) => {
+      runCount++;
+      durationMs += Math.max(0, a.endedAt - a.startedAt);
+      usage.input += a.usage.input;
+      usage.output += a.usage.output;
+      models.push(...(a.usage.models ?? []));
+      if (a.usage.input + a.usage.output > 0) {
+        measured++;
+        priced &&= Boolean(a.usage.models?.length && a.usage.models.every((m) => m.cost !== null));
+      }
+      for (const [key, since] of Object.entries(ranges)) if (a.startedAt >= since) periods[key]!++;
+      for (const event of a.trace)
+        if (event.type === 'tool') {
+          const name = event.text.split(':')[0] ?? 'unknown';
+          tools[name] = (tools[name] ?? 0) + 1;
+        }
+      if (a.sent === 0 && a.reason) reasons[a.reason] = (reasons[a.reason] ?? 0) + 1;
+    };
+    if (storage.archiveStatRows || storage.queryArchives) {
+      const seen = new Set<string>();
+      for (let page = 1; ; page++) {
+        c.req.raw.signal.throwIfAborted();
+        const items = storage.archiveStatRows
+          ? storage.archiveStatRows(keys, page, 50)
+          : storage.queryArchives!(keys, { page, pageSize: 50, from: -Number.MAX_SAFE_INTEGER }).items;
+        for (const a of items)
+          if (!seen.has(a.id)) {
+            seen.add(a.id);
+            consume(a);
+          }
+        if (items.length < 50) break;
+        // Account each page before releasing it, so neither payloads nor one
+        // long synchronous statistics pass grow with the global archive.
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+    } else for (const a of storage.archives().filter((a) => keys.includes(a.chatKey))) consume(a);
+    const currencies = [...new Set(models.map((m) => m.currency))];
+    const knownCost = measured > 0 && priced && currencies.length === 1;
     return c.json({
       scope: c.req.param('chatKey'),
       chats: keys.length,
       messages: totals,
-      runs: records.length,
-      durationMs: records.reduce((v, a) => v + Math.max(0, a.endedAt - a.startedAt), 0),
+      runs: runCount,
+      durationMs,
       usage,
       cost: knownCost ? models.reduce((sum, m) => sum + (m.cost ?? 0), 0) : null,
       currency: knownCost ? currencies[0] : null,
       costReason: knownCost ? '' : '部分运行缺少模型计价依据或币种不一致',
       models,
-      periods: Object.fromEntries(
-        Object.entries(ranges).map(([key, since]) => [
-          key,
-          records.filter((a) => a.startedAt >= since).length,
-        ]),
-      ),
+      periods,
       tools,
       reasons,
       triggerProbability:
@@ -375,7 +402,9 @@ export function management(ctx: PluginContext, api: Hono) {
         kind === 'providers'
           ? [
               settings.modelSelection.providerId,
+              ...(!settings.memoryModel.useChatModel ? [settings.memoryModel.providerId] : []),
               ...settings.modelSelection.fallbacks.map((v) => v.providerId),
+              ...settings.memoryModel.fallbacks.map((v) => v.providerId),
             ]
           : [kind === 'personas' ? settings.personaSelection.personaId : settings.personaSelection.promptId];
       if (referenced.some((id) => id && !ids.has(id)))

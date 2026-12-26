@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { defineClientPlugin, useHost, Action, Toggle } from '@qq-harness/client-sdk';
 import type { OperationsSettings, OperationLog } from '@qq-harness/contracts';
+import { MemoryPanel } from './memory.js';
+import { ChannelBalances } from './balances.js';
 function Operations() {
   const host = useHost(),
     [tab, setTab] = useState('status'),
@@ -14,16 +16,16 @@ function Operations() {
         ? 'resources'
         : tab === 'usage'
           ? 'usage'
-          : tab === 'logs'
-            ? 'logs'
+          : tab === 'logs' || tab === 'alerts'
+            ? tab
             : 'settings';
   const query = useQuery({
     queryKey: ['operations', endpoint],
     queryFn: ({ signal }) => host.api.request<any>(`/api/operations/${endpoint}`, { signal }),
+    enabled: tab !== 'memory',
   });
   const [draft, setDraft] = useState<OperationsSettings>(),
-    [ids, setIds] = useState(''),
-    [balances, setBalances] = useState<any[]>();
+    [ids, setIds] = useState('');
   useEffect(() => {
     if (tab === 'settings' && query.data) {
       setDraft(query.data);
@@ -47,24 +49,6 @@ function Operations() {
       setPending(false);
     }
   };
-  const balance = async () => {
-    setPending(true);
-    setNotice('');
-    try {
-      setBalances(
-        (
-          await host.api.request<{ items: any[] }>('/api/operations/balances', {
-            method: 'POST',
-            body: JSON.stringify({ channel: 'all' }),
-          })
-        ).items,
-      );
-    } catch (e) {
-      setNotice(e instanceof Error ? e.message : String(e));
-    } finally {
-      setPending(false);
-    }
-  };
   const data = query.data;
   return (
     <section className="panel operations-page">
@@ -72,8 +56,10 @@ function Operations() {
         {[
           ['status', '状态与诊断'],
           ['resources', '资源占用'],
+          ['memory', '内存记录'],
           ['usage', '用量与余额'],
           ['logs', '操作记录'],
+          ['alerts', '报警记录'],
           ['settings', '设置'],
         ].map(([key, title]) => (
           <Action
@@ -90,9 +76,10 @@ function Operations() {
       </nav>
       <div className="form-stack" style={{ padding: 16 }}>
         {notice ? <p role="status">{notice}</p> : null}
-        {query.isPending ? (
+        {tab === 'memory' ? <MemoryPanel /> : null}
+        {query.isPending && tab !== 'memory' ? (
           <p role="status">正在加载运维数据…</p>
-        ) : query.isError ? (
+        ) : query.isError && tab !== 'memory' ? (
           <div role="alert">
             运维数据加载失败：{query.error.message}
             <Action onClick={() => void query.refetch()}>重试</Action>
@@ -145,6 +132,19 @@ function Operations() {
             ) : (
               <p className="muted">暂无失败运行</p>
             )}
+            {data.recentStops?.length ? (
+              <>
+                <h3>近期规则终止</h3>
+                <ul>
+                  {data.recentStops.map((r: { id: string; at: number; stopReason: string }) => (
+                    <li key={r.id}>
+                      {r.stopReason === 'reply_limit' ? '达到回复条数上限' : '记忆证据不足'} ·{' '}
+                      {new Date(r.at).toLocaleString()}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            ) : null}
             <Action onClick={() => void query.refetch()}>刷新状态</Action>
           </>
         ) : null}
@@ -197,36 +197,37 @@ function Operations() {
                 </tbody>
               </table>
             </div>
-            <div className="row">
-              <h3>渠道余额与配额</h3>
-              <Action disabled={pending} onClick={() => void balance()}>
-                {pending ? '查询中…' : '查询已配置渠道'}
-              </Action>
-            </div>
-            <p className="muted">按需查询，成功结果缓存 60 秒；临时失败可立即重试。凭据在设置中填写。</p>
-            {balances?.map((r) => (
-              <article key={r.channel}>
-                <strong>{r.channel}</strong>
-                <p>
-                  {
-                    (
-                      {
-                        ok: '查询成功',
-                        unconfigured: '未配置',
-                        timeout: '查询超时',
-                        unauthorized: '认证失败',
-                        failed: '查询失败',
-                      } as any
-                    )[r.status]
-                  }
-                </p>
-                {r.lines.map((line: string, i: number) => (
-                  <p key={i}>{line}</p>
-                ))}
-                <small>{new Date(r.at).toLocaleString()}</small>
-              </article>
-            ))}
+            <ChannelBalances />
           </>
+        ) : null}
+        {data && tab === 'alerts' ? (
+          <section aria-label="运维报警记录">
+            <Action onClick={() => void query.refetch()}>刷新报警记录</Action>
+            {data.items.length ? (
+              data.items.map((a: any) => (
+                <article className="panel" key={a.id}>
+                  <strong>{a.title}</strong>
+                  <p>{a.message}</p>
+                  <small>
+                    {new Date(a.at).toLocaleString()} · QQ {a.ownerId} ·{' '}
+                    {
+                      (
+                        {
+                          pending: '等待发送',
+                          sending: '发送中',
+                          sent: '已发送',
+                          failed: '发送失败',
+                          unknown: '送达待确认，停止重发',
+                        } as Record<string, string>
+                      )[a.status]
+                    }
+                  </small>
+                </article>
+              ))
+            ) : (
+              <p>暂无报警记录</p>
+            )}
+          </section>
         ) : null}
         {data && tab === 'logs' ? (
           <>
@@ -283,24 +284,104 @@ function Operations() {
               <input aria-label="运维 QQ 白名单" value={ids} onChange={(e) => setIds(e.target.value)} />
             </label>
             <small>仅这些 QQ 的私聊可用，空名单关闭私聊入口。不会自动建立普通会话准入。</small>
-            {(['opencodeGoKey', 'deepseekKey', 'glmKey', 'mimoCookie'] as const).map((key) => (
-              <label key={key}>
-                {
-                  {
-                    opencodeGoKey: 'OpenCode Go 密钥',
-                    deepseekKey: 'DeepSeek 密钥',
-                    glmKey: 'GLM 密钥',
-                    mimoCookie: 'MiMo Cookie',
-                  }[key]
+            <label>
+              启用运维报警{' '}
+              <Toggle
+                aria-label="启用运维报警"
+                checked={draft.alerts.enabled}
+                onChange={(e) =>
+                  setDraft({ ...draft, alerts: { ...draft.alerts, enabled: e.target.checked } })
                 }
-                <input
-                  type="password"
-                  autoComplete="off"
-                  value={draft[key]}
-                  onChange={(e) => setDraft({ ...draft, [key]: e.target.value })}
+              />
+            </label>
+            <label>
+              报警接收人（主人 QQ）
+              <input
+                aria-label="报警接收人（主人 QQ）"
+                value={draft.alerts.ownerId}
+                onChange={(e) =>
+                  setDraft({ ...draft, alerts: { ...draft.alerts, ownerId: e.target.value.trim() } })
+                }
+              />
+            </label>
+            <small>
+              通用报警接口，系统下线时仍可发送。只向此 QQ
+              私聊发送报警，不依赖私聊指令开关；仍遵守启动边界和黑名单。送达未知时停止自动重发。
+            </small>
+            <fieldset>
+              <legend>内存监控与报警</legend>
+              <label>
+                启用内存监控{' '}
+                <Toggle
+                  aria-label="启用内存监控"
+                  checked={draft.memoryMonitor.enabled}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      memoryMonitor: { ...draft.memoryMonitor, enabled: e.target.checked },
+                    })
+                  }
                 />
               </label>
-            ))}
+              {(
+                [
+                  ['rssLimitMiB', '后端 RSS 报警阈值（MiB）', 128, 1048576],
+                  ['rssPeakPercent', '单次 RSS 峰值阈值（常规阈值的%）', 100, 400],
+                  ['eventLoopLimitMs', '事件循环卡顿阈值（毫秒，0关闭）', 0, 60000],
+                  ['heapLimitPercent', 'JS 堆报警阈值（%）', 50, 99],
+                  ['hostLimitPercent', '主机内存报警阈值（%）', 50, 99],
+                  ['consecutiveSamples', '连续超限采样次数', 1, 20],
+                  ['cooldownMinutes', '内存报警冷却（分钟）', 1, 1440],
+                ] as const
+              ).map(([key, label, min, max]) => (
+                <label key={key}>
+                  {label}
+                  <input
+                    aria-label={label}
+                    type="number"
+                    min={min}
+                    max={max}
+                    value={draft.memoryMonitor[key]}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        memoryMonitor: { ...draft.memoryMonitor, [key]: Number(e.target.value) },
+                      })
+                    }
+                  />
+                </label>
+              ))}
+              <small>
+                每30秒记录，保留近72小时；常规阈值连续超限才报警，严重 RSS
+                峰值或事件循环卡顿单次采样即可报警。恢复需连续两次低于恢复线，通知遵守冷却时间。QQ
+                通知沿用上方运维报警开关与接收人。
+              </small>
+            </fieldset>
+            {(['commandCodeKey', 'opencodeGoKey', 'deepseekKey', 'glmKey', 'mimoCookie'] as const).map(
+              (key) => (
+                <label key={key}>
+                  {
+                    {
+                      commandCodeKey: 'Command Code API Key',
+                      opencodeGoKey: 'OpenCode Go 密钥',
+                      deepseekKey: 'DeepSeek 密钥',
+                      glmKey: 'GLM 密钥',
+                      mimoCookie: 'MiMo Cookie',
+                    }[key]
+                  }
+                  <input
+                    type="password"
+                    aria-label={key === 'commandCodeKey' ? 'Command Code API Key' : undefined}
+                    autoComplete="off"
+                    value={draft[key]}
+                    onChange={(e) => setDraft({ ...draft, [key]: e.target.value })}
+                  />
+                  {key === 'commandCodeKey' ? (
+                    <small>留空时自动复用已配置的 api.commandcode.ai 模型渠道密钥。</small>
+                  ) : null}
+                </label>
+              ),
+            )}
             <label>
               GLM 区域
               <select

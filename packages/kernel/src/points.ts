@@ -2,6 +2,7 @@ import type { Disposer, HookMeta, HookResult, PointBus, PointDefinition } from '
 
 type Handler = (input: unknown, meta: HookMeta) => unknown | Promise<unknown>;
 interface Listener {
+  lifetime: AbortController;
   owner: string;
   handler: Handler;
   order: number;
@@ -28,13 +29,14 @@ export class ExtensionPoints implements PointBus {
     active: () => boolean,
   ): Disposer {
     if (!this.definitions.has(id)) throw new Error(`扩展点尚未定义：${id}`);
-    const entry: Listener = { owner, handler: handler as Handler, order, seq: ++this.seq, active };
+    const lifetime = new AbortController();
+    const entry: Listener = { owner, handler: handler as Handler, order, seq: ++this.seq, active, lifetime };
     this.listeners.set(id, [...(this.listeners.get(id) ?? []), entry]);
     return () => {
-      this.listeners.set(
-        id,
-        (this.listeners.get(id) ?? []).filter((item) => item !== entry),
-      );
+      const remaining = this.listeners.get(id)?.filter((item) => item !== entry);
+      if (remaining?.length) this.listeners.set(id, remaining);
+      else this.listeners.delete(id);
+      lifetime.abort(new Error(`扩展点已撤销：${id}`));
     };
   }
   private async execute(
@@ -60,20 +62,17 @@ export class ExtensionPoints implements PointBus {
         break;
       }
       const abort = new AbortController();
-      const combined = signal ? AbortSignal.any([signal, abort.signal]) : abort.signal;
+      const combined = AbortSignal.any([abort.signal, item.lifetime.signal, ...(signal ? [signal] : [])]);
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         const result = await Promise.race([
-          Promise.resolve().then(() =>
-            item.handler(structuredClone(current), { owner: item.owner, signal: combined }),
-          ),
-          new Promise<never>((_, reject) => {
-            timer = setTimeout(() => {
-              abort.abort();
-              reject(new Error(`扩展点超时：${id}`));
-            }, ms);
+          Promise.resolve().then(() => {
+            combined.throwIfAborted();
+            if (!item.active() || this.definitions.get(id) !== def) throw new Error(`扩展点已撤销：${id}`);
+            return item.handler(structuredClone(current), { owner: item.owner, signal: combined });
           }),
           new Promise<never>((_, reject) => {
+            timer = setTimeout(() => abort.abort(new Error(`扩展点超时：${id}`)), ms);
             combined.addEventListener('abort', () => reject(combined.reason ?? new Error('已取消')), {
               once: true,
             });
@@ -116,9 +115,12 @@ export class ExtensionPoints implements PointBus {
     for (const item of this.listeners.get(id) ?? []) {
       if (!item.active()) continue;
       // 观察者拿到独立副本，不能通过延迟修改影响已经提交的业务状态。
-      const signal = AbortSignal.timeout(def.timeoutMs ?? 1000);
+      const signal = AbortSignal.any([item.lifetime.signal, AbortSignal.timeout(def.timeoutMs ?? 1000)]);
       Promise.resolve()
-        .then(() => item.handler(structuredClone(value), { owner: item.owner, signal }))
+        .then(() => {
+          if (signal.aborted || !item.active() || this.definitions.get(id) !== def) return;
+          return item.handler(structuredClone(value), { owner: item.owner, signal });
+        })
         .catch((error) => this.report(`${id}/${item.owner}：${String(error)}`));
     }
   }

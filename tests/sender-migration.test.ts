@@ -227,6 +227,16 @@ test.skipIf(!fs.existsSync(legacy))(
 test.skipIf(!fs.existsSync(legacy))('旧长期记忆工具提交异步维护申请，保留版本冲突与会话隔离', async () => {
   const f = await boot('long-memory', 'skills');
   await f.host.configure('long-memory', { enabled: true });
+  const storage = f.runtime.use(storageService);
+  const source = storage.append({
+    id: 'milk-preference',
+    chatKey: 'group:1',
+    senderId: '2',
+    senderName: 'fixture',
+    text: '我喜欢牛奶',
+    atMe: false,
+    timestamp: Date.now(),
+  });
   const invoke = async (name: string, args: unknown, chatKey = 'group:1') => {
     const run = f.runtime.submit({
       mode: 'command.direct',
@@ -235,22 +245,47 @@ test.skipIf(!fs.existsSync(legacy))('旧长期记忆工具提交异步维护申�
     });
     return (await f.runtime.wait(run.id)).result as any;
   };
-  const saved = await invoke('save', {
+  const unsupported = await invoke('save', {
     items: [{ category: 'profile', key: '饮品', content: '喜欢牛奶', evidence: '用户明确说喜欢牛奶' }],
+  });
+  expect((await waitMemoryRequest(f as any, JSON.parse(unsupported.content).requestId)).status).toBe(
+    'failed',
+  );
+  const saved = await invoke('save', {
+    items: [
+      {
+        category: 'profile',
+        key: '饮品',
+        content: '喜欢牛奶',
+        evidence: '用户明确说喜欢牛奶',
+        source_message_id: source.id,
+      },
+    ],
   });
   expect(saved.isError).not.toBe(true);
   const accepted = JSON.parse(saved.content);
   expect(accepted.accepted).toBe(true);
-  expect((await waitMemoryRequest(f as any, accepted.requestId)).status).toBe('completed');
+  const result = await waitMemoryRequest(f as any, accepted.requestId);
+  expect(result.status, result.error).toBe('completed');
   const memory = f.runtime.use(memoryService);
   const record = memory.list('group:1').find((r) => r.key === 'legacy:profile:饮品')!;
   expect(record.tier).toBe('short');
   expect(fs.existsSync(path.join(f.dataDir, 'long-memory/memory.sqlite'))).toBe(false);
+  const correction = storage.append({
+    id: 'soy-preference',
+    chatKey: 'group:1',
+    senderId: '2',
+    senderName: 'fixture',
+    text: '我现在改为喜欢豆浆',
+    atMe: false,
+    timestamp: Date.now(),
+  });
   const changed = await invoke('update', {
     id: record.id,
     revision: record.revision,
     content: '改为喜欢豆浆',
     evidence: '用户更正',
+    source_message_id: correction.id,
   });
   expect(changed.isError).not.toBe(true);
   expect((await waitMemoryRequest(f as any, JSON.parse(changed.content).requestId)).status).toBe('completed');

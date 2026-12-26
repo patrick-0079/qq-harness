@@ -13,7 +13,9 @@ import {
   accessService,
   adapterService,
   conversationService,
+  outboundService,
   hasOutboundEffect,
+  findStoredArchive,
 } from '@qq-harness/domain';
 
 export const conversation = definePlugin({
@@ -26,6 +28,7 @@ export const conversation = definePlugin({
     adapterService.id,
     'harness.agent',
     systemControlService.id,
+    outboundService.id,
   ],
   setup(ctx) {
     const config = ctx.use(configService),
@@ -33,12 +36,64 @@ export const conversation = definePlugin({
       access = ctx.use(accessService),
       adapter = ctx.use(adapterService);
     const control = ctx.use(systemControlService);
+    const outbound = ctx.use(outboundService);
     const timers = new Map<string, ReturnType<typeof setTimeout>>();
+    const limitTimers = new Map<string, ReturnType<typeof setTimeout>>();
     const busy = new Set<string>();
     const seen = new Set<string>();
     const retryCounts = new Map<string, number>();
     const triggerTargets = new Map<string, number>();
     const journal = conversationQueue(storage);
+    const pendingLimit = (chatKey: string) => storage.state('conversation-rate-limit', chatKey) === true;
+    const capPending = (chatKey: string, limited: boolean) => {
+      const behavior = config.effective(chatKey).behavior;
+      const max = limited ? behavior.rateLimit.maxPendingMessages : behavior.maxPendingUnread;
+      const pending = storage.unread(chatKey);
+      if (max > 0 && pending.length > max)
+        storage.markRead(
+          chatKey,
+          pending.slice(0, -max).map((m) => m.localId),
+        );
+    };
+    const forgetLimit = (chatKey: string, skip = false) => {
+      clearTimeout(limitTimers.get(chatKey));
+      limitTimers.delete(chatKey);
+      if (skip && pendingLimit(chatKey))
+        storage.markRead(
+          chatKey,
+          storage.unread(chatKey).map((m) => m.localId),
+        );
+      if (pendingLimit(chatKey)) storage.setState('conversation-rate-limit', chatKey, false);
+    };
+    // A separate durable flag and timer own held messages. They must not turn
+    // probability misses into immediate runs, or revive offline backlog.
+    const holdForLimit = (chatKey: string) => {
+      const status = outbound.rateLimitStatus?.(chatKey);
+      if (!status?.limited) return false;
+      clearTimeout(timers.get(chatKey));
+      timers.delete(chatKey);
+      triggerTargets.delete(chatKey);
+      if (!storage.unread(chatKey).length) return true;
+      storage.setState('conversation-rate-limit', chatKey, true);
+      capPending(chatKey, true);
+      clearTimeout(limitTimers.get(chatKey));
+      limitTimers.set(
+        chatKey,
+        setTimeout(
+          () => {
+            limitTimers.delete(chatKey);
+            if (ctx.signal.aborted) return;
+            if (config.get().paused || !config.effective(chatKey).online || !access.allowed(chatKey)) {
+              forgetLimit(chatKey, true);
+              return;
+            }
+            if (!holdForLimit(chatKey)) schedule(chatKey, 0);
+          },
+          Math.max(1, status.retryAt - Date.now()),
+        ),
+      );
+      return true;
+    };
     ctx.effect(
       ctx.host.subscribe((event) => {
         if (event.type !== 'run.changed') return;
@@ -74,6 +129,14 @@ export const conversation = definePlugin({
         consumed: z.boolean(),
       }),
     });
+    // 确定性指令先于限流积压处理，避免关闭的指令稍后被模型当普通消息消费。
+    ctx.definePoint({
+      id: 'message.command',
+      kind: 'transform',
+      timeoutMs: 30000,
+      budgetMs: 30000,
+      schema: z.object({ message: incomingSchema, localId: z.number(), consumed: z.boolean() }),
+    });
     const start = (
       chatKey: string,
       proactive = false,
@@ -98,6 +161,7 @@ export const conversation = definePlugin({
         );
         throw new Error('会话已下线');
       }
+      if (holdForLimit(chatKey)) throw Error('会话发送限流，额度恢复后自动消费堆积消息');
       const pending = storage.unread(chatKey),
         blocked = pending.filter((m) => !access.allowed(chatKey, m.senderId));
       if (blocked.length)
@@ -112,7 +176,9 @@ export const conversation = definePlugin({
               (m) => access.allowed(chatKey, m.senderId) && (!restored || restored.ids.includes(m.localId)),
             );
       if (!unread.length && !proactive) throw new Error('当前会话没有可处理的未读消息');
-      const unreadFloor = storage.messages(chatKey).at(-1)?.localId ?? 0;
+      const unreadFloor = storage.lastMessageId
+        ? storage.lastMessageId(chatKey)
+        : (storage.messages(chatKey).at(-1)?.localId ?? 0);
       const triggerId =
         restored?.triggerId ??
         triggerTargets.get(chatKey) ??
@@ -156,6 +222,7 @@ export const conversation = definePlugin({
         });
       }
       busy.add(chatKey);
+      forgetLimit(chatKey);
       triggerTargets.delete(chatKey);
       const abort = () => ctx.host.cancel(run.id);
       wake?.signal?.addEventListener('abort', abort, { once: true });
@@ -182,7 +249,7 @@ export const conversation = definePlugin({
           access.allowed(chatKey) &&
           config.effective(chatKey).online
         ) {
-          const archive = storage.archives().find((a) => a.id === result.id),
+          const archive = findStoredArchive(storage, result.id),
             count = retryCounts.get(chatKey) ?? 0;
           if (
             !wake &&
@@ -197,21 +264,54 @@ export const conversation = definePlugin({
         if (
           result.status === 'completed' &&
           !ctx.signal.aborted &&
-          storage.unread(chatKey).some((m) => !wake || m.localId > unreadFloor)
+          storage
+            .unread(chatKey)
+            .some((m) => m.metadata?.triggered === true && (!wake || m.localId > unreadFloor))
         )
+          schedule(chatKey, config.effective(chatKey).drainDelayMs, true);
+        if (!ctx.signal.aborted && pendingLimit(chatKey) && storage.unread(chatKey).length)
           schedule(chatKey, config.effective(chatKey).drainDelayMs);
       });
       return run.id;
     };
-    const schedule = (chatKey: string, ms: number) => {
+    const schedule = (chatKey: string, ms: number, guardDeferredTrigger = false) => {
       if (busy.has(chatKey) || config.get().paused) return;
+      if (holdForLimit(chatKey)) return;
       const old = timers.get(chatKey);
       if (old) clearTimeout(old);
       timers.set(
         chatKey,
-        setTimeout(() => {
+        setTimeout(async () => {
           timers.delete(chatKey);
           try {
+            const heldByLimit = pendingLimit(chatKey);
+            if (heldByLimit || guardDeferredTrigger) {
+              const pending = storage.unread(chatKey).filter((m) => access.allowed(chatKey, m.senderId));
+              const latest = heldByLimit
+                ? pending.at(-1)
+                : pending.findLast((m) => m.metadata?.triggered === true);
+              if (!latest) {
+                if (heldByLimit) forgetLimit(chatKey);
+                return;
+              }
+              // Ordinary follow-up batches need an accepted trigger of their
+              // own. Explicit quota recovery also consumes held probability
+              // misses, but neither path may bypass extension trigger guards.
+              try {
+                await ctx.points.guard('trigger.evaluate', latest, ctx.signal);
+              } catch {
+                if (ctx.signal.aborted) return;
+                if (heldByLimit) forgetLimit(chatKey, true);
+                else
+                  storage.markRead(
+                    chatKey,
+                    pending.filter((m) => m.metadata?.triggered === true).map((m) => m.localId),
+                  );
+                return;
+              }
+              triggerTargets.set(chatKey, latest.localId);
+            }
+            if (busy.has(chatKey) || config.get().paused) return;
             start(chatKey);
           } catch (error) {
             ctx.log(String(error));
@@ -227,7 +327,9 @@ export const conversation = definePlugin({
       const key = `${message.chatKey}/${message.id}`;
       if (
         seen.has(key) ||
-        storage.messages(message.chatKey).some((value) => value.id === message.id && !value.self)
+        (storage.messageExists
+          ? storage.messageExists(message.chatKey, message.id)
+          : storage.messages(message.chatKey).some((value) => value.id === message.id && !value.self))
       )
         return;
       seen.add(key);
@@ -242,6 +344,7 @@ export const conversation = definePlugin({
         return;
       }
       const settings = config.effective(message.chatKey);
+      const rateLimited = outbound.rateLimitStatus?.(message.chatKey).limited === true;
       const muteUntil = Number(storage.state('conversation-muted', message.chatKey) ?? 0);
       const commandMute =
         settings.commandMute.enabled && message.atMe && message.text.includes(settings.commandMute.command);
@@ -254,6 +357,7 @@ export const conversation = definePlugin({
             : Number.MAX_SAFE_INTEGER,
         );
       if (commandMute) {
+        forgetLimit(message.chatKey);
         const timer = timers.get(message.chatKey);
         if (timer) clearTimeout(timer);
         timers.delete(message.chatKey);
@@ -266,17 +370,19 @@ export const conversation = definePlugin({
         storage.setState('conversation-active', message.chatKey, 0);
       const decision = commandMute
         ? { trigger: false, reason: 'mute-command' }
-        : muteUntil > Date.now() && message.chatKey.startsWith('group:')
-          ? {
-              trigger: message.atMe || message.metadata?.poke === true,
-              reason: 'command-muted',
-              keepUnread: false,
-            }
-          : replyDecision(
-              settings,
-              message,
-              Number(storage.state('conversation-active', message.chatKey) ?? 0),
-            );
+        : rateLimited
+          ? { trigger: false, reason: 'rate-limited', keepUnread: true }
+          : muteUntil > Date.now() && message.chatKey.startsWith('group:')
+            ? {
+                trigger: message.atMe || message.metadata?.poke === true,
+                reason: 'command-muted',
+                keepUnread: false,
+              }
+            : replyDecision(
+                settings,
+                message,
+                Number(storage.state('conversation-active', message.chatKey) ?? 0),
+              );
       const stored = storage.append({
         ...message,
         metadata: {
@@ -286,14 +392,7 @@ export const conversation = definePlugin({
         },
       });
       ctx.points.observe('message.received', message);
-      if (settings.behavior.maxPendingUnread > 0) {
-        const pending = storage.unread(message.chatKey);
-        if (pending.length > settings.behavior.maxPendingUnread)
-          storage.markRead(
-            message.chatKey,
-            pending.slice(0, -settings.behavior.maxPendingUnread).map((m) => m.localId),
-          );
-      }
+      capPending(message.chatKey, rateLimited);
       if (!settings.online || commandMute) {
         storage.markRead(message.chatKey, [stored.localId]);
         return;
@@ -302,6 +401,16 @@ export const conversation = definePlugin({
         storage.markRead(message.chatKey, [stored.localId]);
         return;
       }
+      const command = await ctx.points.transform(
+        'message.command',
+        { message, localId: stored.localId, consumed: false },
+        ctx.signal,
+      );
+      if (command.consumed) {
+        storage.markRead(message.chatKey, [stored.localId]);
+        return;
+      }
+      if (holdForLimit(message.chatKey)) return;
       const intercepted = await ctx.points.transform(
         'message.intercept',
         { message, localId: stored.localId, consumed: false },
@@ -338,11 +447,32 @@ export const conversation = definePlugin({
           for (const timer of timers.values()) clearTimeout(timer);
           timers.clear();
         }
+        if (event.type === 'conversation.rate-limit.changed') {
+          const { chatKey } = event.payload as { chatKey: string };
+          if (config.get().paused || !config.effective(chatKey).online || !access.allowed(chatKey)) return;
+          if (!holdForLimit(chatKey) && pendingLimit(chatKey)) schedule(chatKey, 0);
+        }
+        if (event.type === 'config.changed') {
+          for (const chat of storage.chatKeys
+            ? storage.chatKeys().map((chatKey) => ({ chatKey }))
+            : storage.chats()) {
+            if (!pendingLimit(chat.chatKey)) continue;
+            if (
+              config.get().paused ||
+              !config.effective(chat.chatKey).online ||
+              !access.allowed(chat.chatKey)
+            )
+              forgetLimit(chat.chatKey, true);
+            else if (!holdForLimit(chat.chatKey)) schedule(chat.chatKey, 0);
+          }
+        }
       }),
     );
     ctx.effect(() => {
       for (const timer of timers.values()) clearTimeout(timer);
       timers.clear();
+      for (const timer of limitTimers.values()) clearTimeout(timer);
+      limitTimers.clear();
     });
     const recoveryTimer = setTimeout(() => {
       for (const entry of journal.list().filter((e) => e.status === 'queued')) {
@@ -361,9 +491,43 @@ export const conversation = definePlugin({
           journal.update(entry.id, 'cancelled', String(error));
         }
       }
+      for (const chat of storage.chatKeys
+        ? storage.chatKeys().map((chatKey) => ({ chatKey }))
+        : storage.chats()) {
+        if (!pendingLimit(chat.chatKey)) continue;
+        if (config.get().paused || !config.effective(chat.chatKey).online || !access.allowed(chat.chatKey))
+          forgetLimit(chat.chatKey, true);
+        else if (!holdForLimit(chat.chatKey)) schedule(chat.chatKey, 0);
+      }
     }, 0);
     ctx.effect(() => clearTimeout(recoveryTimer));
     ctx.provide(conversationService, {
+      rateLimitSnapshot: (chatKey) => {
+        chatKeySchema.parse(chatKey);
+        const cfg = config.effective(chatKey).behavior.rateLimit;
+        const status = outbound.rateLimitStatus?.(chatKey);
+        if (cfg.enabled && !status) throw Error('会话限流状态不可用');
+        // Only the durable hold flag owns rate-limit backlog. Ordinary unread
+        // context and runtime jobs must not be counted as held inputs.
+        const pending = pendingLimit(chatKey) ? storage.unread(chatKey) : [];
+        return {
+          sampledAt: Date.now(),
+          enabled: cfg.enabled,
+          windowMinutes: cfg.windowMinutes,
+          maxMessages: cfg.maxMessages,
+          used: cfg.enabled ? status!.used : 0,
+          remaining: cfg.enabled ? status!.remaining : null,
+          limited: cfg.enabled && status!.limited,
+          retryAt: cfg.enabled && status!.limited ? status!.retryAt : null,
+          backlog: {
+            pendingMessages: pending.length,
+            maxPendingMessages: cfg.maxPendingMessages,
+            oldestMessageAt: pending.length
+              ? pending.reduce((oldest, message) => Math.min(oldest, message.timestamp), Infinity)
+              : null,
+          },
+        };
+      },
       force: (chatKey, text = '', signal) => {
         chatKeySchema.parse(chatKey);
         if (busy.has(chatKey)) throw Error('会话正在运行，请等待当前轮结束');

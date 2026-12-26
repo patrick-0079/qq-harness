@@ -1,9 +1,50 @@
 import { describe, expect, test } from 'vitest';
 import { z } from 'zod';
 import { Runtime } from '@qq-harness/kernel';
+import { ExtensionPoints } from '../packages/kernel/src/points.js';
 import { service } from '@qq-harness/plugin-sdk';
 
 describe('Cordis 生命周期与通用运行骨架', () => {
+  test('卸载后跳过尚未执行的回调，撤销中的守卫不能放行', async () => {
+    const points = new ExtensionPoints(() => {});
+    const calls: string[] = [];
+    for (const kind of ['guard', 'transform', 'observe'] as const) {
+      points.define({ id: kind, kind, schema: z.string() });
+      const dispose = points.on(
+        kind,
+        'owner',
+        () => {
+          calls.push(kind);
+        },
+        0,
+        () => true,
+      );
+      const result = points[kind](kind, 'test');
+      dispose();
+      if (kind === 'guard') await expect(result).rejects.toThrow('撤销');
+      else await result;
+    }
+    expect(calls).toEqual([]);
+  });
+  test('卸载通知正在等待的观察者取消工作', async () => {
+    const points = new ExtensionPoints(() => {});
+    points.define({ id: 'change', kind: 'observe', schema: z.string() });
+    let signal: AbortSignal | undefined;
+    const dispose = points.on(
+      'change',
+      'owner',
+      (_, meta) => {
+        signal = meta.signal;
+      },
+      0,
+      () => true,
+    );
+    points.observe('change', 'test');
+    await Promise.resolve();
+    expect(signal?.aborted).toBe(false);
+    dispose();
+    expect(signal?.aborted).toBe(true);
+  });
   test('初始化超时回收资源，迟到 setup 不能发布服务', async () => {
     const runtime = new Runtime({ setupTimeoutMs: 10 });
     const token = service<object>('late.provider');

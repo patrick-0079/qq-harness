@@ -69,6 +69,13 @@ test('真实 OneBot 适配器与 OpenAI 协议连接本地 mock，完成端到�
     dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'harness-onebot-')),
     demo: false,
     initialConfig: {
+      imageGeneration: {
+        console: {
+          port,
+          autoStart: false,
+          dataDirectory: path.join(os.tmpdir(), 'harness-onebot-disabled-image-console'),
+        },
+      },
       admissions: ['group:123'],
       defaults: { wakeDelayMs: 0 },
       send: { minIntervalMs: 0 },

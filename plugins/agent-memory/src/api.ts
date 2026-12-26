@@ -89,8 +89,7 @@ export function memoryRoutes(
   );
   api.get('/api/memory/notes', (c) => {
     const chatKey = key(c.req.query('chatKey'));
-    agent.list(chatKey);
-    return c.json(repo.notes(chatKey, c.req.query('history') === '1'));
+    return c.json(memory.notes(chatKey, c.req.query('history') === '1'));
   });
   api.get('/api/memory/notes/:id/history', (c) =>
     c.json(memory.noteHistory(key(c.req.query('chatKey')), c.req.param('id'))),

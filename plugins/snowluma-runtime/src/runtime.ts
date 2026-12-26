@@ -10,8 +10,10 @@ import {
   type SnowlumaLog,
 } from '@qq-harness/contracts';
 import type { PluginContext } from '@qq-harness/plugin-sdk';
+import { ProcessRecovery } from '@qq-harness/plugin-sdk';
 import type { ConfigService, StorageService } from '@qq-harness/domain';
 import { lockInstallation } from './process-lock.js';
+import { installStatusCommandPatch, statusCommandPatched } from './status-command-patch.js';
 
 export interface SnowlumaPluginOptions {
   allowLaunch?: boolean;
@@ -79,6 +81,7 @@ export class SnowlumaRuntime {
   private stopping?: Promise<void>;
   private epoch = 0;
   private disposed = false;
+  private recovery: ProcessRecovery;
   constructor(
     private ctx: PluginContext,
     private storage: StorageService,
@@ -89,28 +92,63 @@ export class SnowlumaRuntime {
     this.settings = snowlumaSettingsSchema.parse(
       storage.state('snowluma-runtime', 'settings') ?? { directory: options.directory },
     );
+    this.recovery = new ProcessRecovery({
+      policy: () => this.settings,
+      enabled: () => !ctx.signal.aborted && options.allowLaunch === true && this.settings.mode === 'managed',
+      launch: async () => {
+        if ((await this.status()).phase === 'external') return;
+        return this.start(true);
+      },
+      healthy: async () => Boolean(this.child && (await this.status()).webuiReady),
+      stop: () => this.stop(false),
+      saved: storage.state('snowluma-runtime', 'recovery'),
+      persist: (state) => storage.setState('snowluma-runtime', 'recovery', state),
+      changed: () => this.changed(),
+    });
+    queueMicrotask(() => this.recovery.activate());
   }
   getSettings(): SnowlumaSettings {
     return structuredClone(this.settings);
   }
   configure(patch: unknown): SnowlumaSettings {
     this.ctx.assertActive();
-    if (this.child || this.starting || this.stopping)
-      throw new Error('请先停止本插件管理的 SnowLuma，再修改启动设置');
+    const values = z.record(z.string(), z.unknown()).parse(patch);
     // 只覆盖本次提交的字段；partial(default) 会意外重置目录、模式和协议同意状态。
     const settings = snowlumaSettingsSchema.strict().parse({
       ...this.settings,
-      ...z.record(z.string(), z.unknown()).parse(patch),
+      ...values,
+      statusCommand: values.statusCommand === undefined
+        ? this.settings.statusCommand
+        : {
+            ...this.settings.statusCommand,
+            ...z.record(z.string(), z.unknown()).parse(values.statusCommand),
+          },
     });
+    if ((this.child || this.starting || this.stopping) &&
+        ['mode', 'directory', 'nodePath', 'acceptEula', 'acceptPrivacy'].some(
+          (key) => settings[key as keyof SnowlumaSettings] !== this.settings[key as keyof SnowlumaSettings]))
+      throw new Error('请先停止本插件管理的 SnowLuma，再修改启动设置');
     if (
       (settings.directory && !path.isAbsolute(settings.directory)) ||
       (settings.nodePath && !path.isAbsolute(settings.nodePath))
     )
       throw new Error('目录和 Node 路径必须使用绝对路径');
+    const processChanged = Object.entries(settings).some(
+      ([key, value]) => key !== 'statusCommand' && value !== this.settings[key as keyof SnowlumaSettings],
+    );
     this.settings = settings;
     this.storage.setState('snowluma-runtime', 'settings', settings);
+    if (processChanged) this.recovery.configure();
     this.changed();
     return this.getSettings();
+  }
+  installStatusCommandPatch(): void {
+    this.ctx.assertActive();
+    if (!this.options.allowLaunch) throw new Error('当前为演示配置，不能修改真实 SnowLuma 入口');
+    if (this.child || this.starting || this.stopping)
+      throw new Error('请先停止本插件管理的 SnowLuma，安装 #sl 补丁后重新启动');
+    installStatusCommandPatch(this.settings.directory);
+    this.changed();
   }
   logs(): SnowlumaLog[] {
     return this.buffer.slice(-200);
@@ -175,6 +213,8 @@ export class SnowlumaRuntime {
       onebotConnected: this.connected(),
       hookAutoLoad: info.hookAutoLoad,
       allowLaunch: this.options.allowLaunch === true,
+      recovery: this.recovery.status(),
+      statusCommandPatched: statusCommandPatched(this.settings.directory),
       message:
         this.message ||
         (phase === 'external'
@@ -184,8 +224,10 @@ export class SnowlumaRuntime {
             : ''),
     };
   }
-  start(): Promise<SnowlumaStatus> {
+  start(automatic = false): Promise<SnowlumaStatus> {
     if (this.starting) return this.starting;
+    if (!automatic) this.recovery.manualStart();
+    this.recovery.attempting();
     const revision = ++this.epoch;
     const active = () => {
       this.ctx.assertActive();
@@ -194,7 +236,7 @@ export class SnowlumaRuntime {
     const operation = (async () => {
       active();
       if (this.stopping) throw new Error('SnowLuma 正在停止');
-      if (this.child) return this.status();
+      if (this.child) { this.recovery.started(); return this.status(); }
       if (!this.options.allowLaunch) throw new Error('当前为演示配置，真实进程启动仅在 live 配置中开放');
       if (this.settings.mode !== 'managed') throw new Error('外部模式只读取状态；请先选择托管模式');
       if (!this.settings.acceptEula || !this.settings.acceptPrivacy)
@@ -238,6 +280,7 @@ export class SnowlumaRuntime {
         this.release?.();
         this.release = undefined;
         if (this.phase !== 'failed') this.phase = 'stopped';
+        this.recovery.exited();
         this.changed();
       };
       child.once('exit', (code, signal) => {
@@ -282,6 +325,7 @@ export class SnowlumaRuntime {
       });
       active();
       this.log(`已启动本插件管理的 SnowLuma，pid=${child.pid}`);
+      this.recovery.started();
       return this.status();
     })().catch((error) => {
       if (!this.child) {
@@ -291,6 +335,7 @@ export class SnowlumaRuntime {
       if (!this.disposed && revision === this.epoch) {
         this.phase = 'failed';
         this.message = error instanceof Error ? error.message : String(error);
+        this.recovery.failed();
         this.changed();
       }
       throw error;
@@ -303,7 +348,8 @@ export class SnowlumaRuntime {
       .catch(() => {});
     return operation;
   }
-  stop(): Promise<void> {
+  stop(manual = true): Promise<void> {
+    if (manual) this.recovery.suspend();
     if (this.stopping) return this.stopping;
     ++this.epoch;
     const operation = (async () => {
@@ -355,7 +401,8 @@ export class SnowlumaRuntime {
     return operation;
   }
   async dispose() {
+    this.recovery.dispose();
     this.disposed = true;
-    await this.stop();
+    await this.stop(false);
   }
 }

@@ -18,6 +18,8 @@ import {
 import { createMemoryService } from './service.js';
 import { createMemoryAgent } from './agent.js';
 import { memoryRoutes } from './routes.js';
+import { mentionMemory, mentionMemoryHeader } from './mention.js';
+import { memoryToolView } from './tool-view.js';
 
 export const agentMemory = definePlugin({
   id: 'agent-memory',
@@ -44,6 +46,11 @@ export const agentMemory = definePlugin({
       storage = ctx.use(storageService),
       tools = ctx.use(toolService);
     let runner: ReturnType<typeof createMemoryAgent> | undefined;
+    let changePending = false;
+    let active = true;
+    ctx.effect(() => {
+      active = false;
+    });
     const memory = createMemoryService({
       repo,
       index,
@@ -52,10 +59,15 @@ export const agentMemory = definePlugin({
       config,
       onImportant: () => {},
       onChanged: () => {
-        if (runner)
-          queueMicrotask(() => {
-            void runner?.sync();
-          });
+        if (changePending) return;
+        changePending = true;
+        // Coalesce transaction writes and notify only after synchronous commit/rollback finishes.
+        queueMicrotask(() => {
+          changePending = false;
+          if (!active) return;
+          ctx.host.publish('memory.changed', {});
+          void runner?.sync();
+        });
       },
       consolidation: (key) => runner!.service.status(key),
       consolidate: (key, tier) => {
@@ -107,23 +119,21 @@ export const agentMemory = definePlugin({
       template?: string;
       rules?: string;
       botName?: string;
-    }>('prompt.segments', (value) => {
-      if (config.effective(value.chatKey).plugins[ctx.id] === false) return value;
-      const role = agent.persona(value.chatKey, value.roleText ?? value.persona);
-      const template = value.template
-        ?.replaceAll('{roleText}', role)
-        .replaceAll('{botName}', value.botName ?? '助手')
-        .replaceAll('{participation}', '根据语境自然参与对话');
+      mentionTrigger?: { senderId: string; localId: number; text: string };
+    }>('prompt.segments', async (value) => {
+      const settings = config.effective(value.chatKey);
+      if (settings.plugins[ctx.id] === false) return value;
+      const recalled =
+        settings.memoryMentionRecall && value.mentionTrigger && !value.extra.includes(mentionMemoryHeader)
+          ? await mentionMemory({ memory, storage, access }, value.chatKey, value.mentionTrigger)
+          : '';
       return {
         ...value,
-        roleText: role,
-        // Only the persona evolves. Templates and administrator rules remain
-        // part of the prompt, including for later compatibility providers.
-        persona:
-          value.roleText === undefined ? role : [role, template, value.rules].filter(Boolean).join('\n\n'),
+        // Configured persona and rules stay authoritative; learned facts are separate, bounded context.
         extra:
           value.extra +
-          '\n【记忆接口】记忆由独立Agent维护。历史事实、偏好、约定和待办相关回答先调用memory_search，必要时memory_get读取来源和版本，不猜测记忆。发现值得保留的新事实、信息变化、需要遗忘或临时事项时，调用memory_request以自然语言提交申请，可带真实sourceIds（消息localId）。临时事项指定scratchpad；短期存条目，中长期按主题存文档。申请返回queued只表示已受理，不能说已记住或已遗忘；用memory_request_status查询实际结果，有歧义时向用户澄清。',
+          (recalled ? '\n' + recalled : '') +
+          '\n【记忆接口】记忆由独立Agent维护。历史事实、偏好、约定和待办相关回答先调用memory_search；结果truncated时用memory_get按offset读取相关正文及来源，不猜测记忆。值得保留的新事实、信息变化、遗忘或临时事项通过memory_request提交；新增事实必须带真实用户纯文本消息sourceIds（localId），申请指令、图片、OCR、视觉描述和机器人回复都不是事实来源。临时事项指定scratchpad；短期存条目，中长期按主题存文档。queued只表示已受理，不能说已记住或已遗忘；用memory_request_status查询实际结果，有歧义时向用户澄清。',
       };
     });
     const register = <T extends z.ZodType>(
@@ -143,7 +153,7 @@ export const agentMemory = definePlugin({
       });
     register(
       'memory_search',
-      '查询当前会话与获准共享的相关有效记忆，回答历史问题前使用。',
+      '查询当前会话与获准共享的相关有效记忆，返回短摘录；truncated时用memory_get按offset读取相关部分。',
       z
         .object({
           query: z.string().trim().min(1).max(1000),
@@ -153,28 +163,36 @@ export const agentMemory = definePlugin({
         .strict(),
       async (key, a) => ({
         records: (await memory.search(key, a.query, a.personId, a.limit)).map(({ record, score }) => ({
-          ...record,
+          ...memoryToolView(record),
           score,
         })),
         notes: repo
           .notes(key)
           .filter((n) => n.text.includes(a.query))
-          .slice(0, 5),
+          .slice(0, 5)
+          .map((note) => memoryToolView(note)),
       }),
     );
     register(
       'memory_get',
-      '读取当前范围的一条记忆或一份文档，返回正文、来源和版本。',
-      z.object({ id: z.string().uuid() }).strict(),
+      '分页读取当前范围的记忆正文（最多4000字符）与来源（最多10条）；用nextOffset/sourceOffset继续读取。',
+      z
+        .object({
+          id: z.string().uuid(),
+          offset: z.number().int().min(0).max(100000).default(0),
+          limit: z.number().int().min(1).max(4000).default(4000),
+          sourceOffset: z.number().int().min(0).max(500).default(0),
+        })
+        .strict(),
       (key, a) => {
         const item = agent.read(key, a.id);
         if (!item) throw Error('当前会话没有这条有效记忆');
-        return item;
+        return memoryToolView(item, a.offset, a.limit, a.sourceOffset);
       },
     );
     register(
       'memory_request',
-      '向独立记忆Agent提交新增、更正、融合、遗忘或草稿本维护申请。异步返回任务ID，queued不代表修改完成。',
+      '向独立记忆Agent提交维护申请。新增事实必须带真实用户纯文本消息sourceIds，申请指令不能充当证据。异步queued不代表修改完成。',
       z
         .object({
           instruction: z.string().trim().min(1).max(20000),
@@ -221,11 +239,12 @@ export const agentMemory = definePlugin({
                 instruction:
                   (name === 'memory_remove' ? '遗忘成员印象：' : '记录成员印象：') + JSON.stringify(args),
                 tier: 'short',
-                sourceIds: storage
-                  .messages(c.chatKey)
-                  .filter((m) => m.senderId === String((args as any).userId))
-                  .slice(-3)
-                  .map((m) => m.localId),
+                // A compatibility model instruction must not borrow unrelated recent messages as evidence.
+                sourceIds: z
+                  .array(z.number().int().positive())
+                  .max(100)
+                  .catch([])
+                  .parse((args as Record<string, unknown>).sourceIds),
                 origin: 'compatibility',
               }),
       });

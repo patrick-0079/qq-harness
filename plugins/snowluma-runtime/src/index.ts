@@ -33,6 +33,10 @@ export function snowlumaRuntime(options: SnowlumaPluginOptions = {}) {
       api.get('/api/snowluma/settings', (c) => c.json(runtime.getSettings()));
       api.patch('/api/snowluma/settings', async (c) => c.json(runtime.configure(await c.req.json())));
       api.get('/api/snowluma/logs', (c) => c.json({ logs: runtime.logs() }));
+      api.post('/api/snowluma/status-command/install', (c) => {
+        runtime.installStatusCommandPatch();
+        return c.json({ ok: true });
+      });
       api.post('/api/snowluma/launch', async (c) => c.json({ ok: true, status: await runtime.start() }));
       api.post('/api/snowluma/stop', async (c) => {
         await runtime.stop();
@@ -56,8 +60,6 @@ export function snowlumaRuntime(options: SnowlumaPluginOptions = {}) {
         ),
       );
       ctx.effect(ctx.use(httpService).register('/api/snowluma', (request) => api.fetch(request)));
-      if (options.allowLaunch && runtime.getSettings().autoStart && runtime.getSettings().mode === 'managed')
-        void runtime.start().catch((error) => ctx.log(error.message));
     },
   });
 }

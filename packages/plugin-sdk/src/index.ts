@@ -47,8 +47,8 @@ export interface RunContext {
 }
 export interface ModeDefinition<T = unknown> {
   id: string;
-  /** A separate bounded lane for short management work, independent of workload slots. */
-  lane?: 'control';
+  /** Each auxiliary lane has one slot so maintenance cannot occupy chat or management capacity. */
+  lane?: 'control' | 'background';
   /** 短暂副作用操作可借用父运行的执行槽；它仍有独立的取消、期限和记录。 */
   operation?: boolean;
   input: Schema<T>;
@@ -122,3 +122,5 @@ export interface PluginDefinition {
   setup(context: PluginContext): void | Promise<void>;
 }
 export const definePlugin = (plugin: PluginDefinition): PluginDefinition => plugin;
+export { ProcessRecovery } from './process-recovery.js';
+export type { ProcessRecoveryPolicy, ProcessRecoveryState } from './process-recovery.js';

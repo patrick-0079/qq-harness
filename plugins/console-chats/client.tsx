@@ -1,9 +1,10 @@
 import { Action } from '@qq-harness/client-sdk';
 import { ContactPicker } from './contacts.js';
 import { DirectoryList } from './directory.js';
+import { RateLimitPanel, useSnapshotAge } from './rate-limit.js';
 import { ToolManager } from './tools.js';
 import { ImagePreview, hasImages, imageCount } from './media.js';
-import { useEffect, useState, type FormEvent, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type CSSProperties } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import {
@@ -19,7 +20,6 @@ import {
   type SlotProps,
 } from '@qq-harness/client-sdk';
 import type { ChatDirectoryEntry, StatusDto, StoredMessage, PageResult } from '@qq-harness/contracts';
-import { chatInitial } from '@qq-harness/contracts';
 import { ChatSettingsPanel } from './settings.js';
 const enc = encodeURIComponent;
 function Messages({ context }: SlotProps) {
@@ -373,6 +373,9 @@ function ChatPage() {
   });
   const routeChatKey = params.get('chat') ?? (status?.demo ? 'group:10001' : 'default');
   const [pendingChatKey, setPendingChatKey] = useState<string>();
+  // The small-screen directory is temporary navigation, independent of the
+  // user's persisted desktop column preference.
+  const [directoryOpen, setDirectoryOpen] = useState(false);
   const chatKey = pendingChatKey ?? routeChatKey;
   useEffect(() => {
     if (pendingChatKey === routeChatKey) setPendingChatKey(undefined);
@@ -381,12 +384,15 @@ function ChatPage() {
     // Router navigation may commit later than closing the picker. Move actions
     // to the selected chat in the same render so they cannot rename the old one.
     setPendingChatKey(key);
+    setDirectoryOpen(false);
     setParams({ chat: key });
   };
   const [listCollapsed, setListCollapsed] = useState(
     () => localStorage.getItem('qqh-chat-list-collapsed') === '1',
   );
+  const composerInput = useRef<HTMLTextAreaElement>(null);
   const [tab, setTab] = useState(() => params.get('tab') ?? 'runs'),
+    [composerOpen, setComposerOpen] = useState(false),
     [text, setText] = useState(''),
     [error, setError] = useState(''),
     [notice, setNotice] = useState(''),
@@ -405,6 +411,9 @@ function ChatPage() {
         return 280;
       }
     });
+  useEffect(() => {
+    if (composerOpen) composerInput.current?.focus();
+  }, [composerOpen]);
   useEffect(() => {
     if (!drag) return;
     let latest = drag.width;
@@ -438,10 +447,40 @@ function ChatPage() {
     const timer = setTimeout(() => setNotice(''), 5000);
     return () => clearTimeout(timer);
   }, [notice]);
-  const { data: chats = [], error: loadError } = useQuery({
+  const {
+    data: chats = [],
+    error: loadError,
+    dataUpdatedAt: chatsUpdatedAt,
+    isPending: chatsLoading,
+    refetch: refetchChats,
+  } = useQuery({
     queryKey: ['console-chats', 'chats'],
     queryFn: ({ signal }) => host.api.request<ChatDirectoryEntry[]>('/api/chats', { signal }),
+    refetchInterval: 5000,
+    refetchOnWindowFocus: true,
   });
+  const snapshotAgeMs = useSnapshotAge(chatsUpdatedAt);
+  const pressureStale = !!loadError || snapshotAgeMs >= 15000;
+  const refreshedDeadlines = useRef(new Map<string, number>());
+  useEffect(() => {
+    if (document.hidden) return;
+    let expired = false;
+    for (const chat of chats) {
+      const snapshot = chat.rateLimit;
+      if (!snapshot?.limited || snapshot.retryAt === null) {
+        refreshedDeadlines.current.delete(chat.chatKey);
+        continue;
+      }
+      if (
+        snapshot.retryAt <= snapshot.sampledAt + snapshotAgeMs &&
+        refreshedDeadlines.current.get(chat.chatKey) !== snapshot.retryAt
+      ) {
+        refreshedDeadlines.current.set(chat.chatKey, snapshot.retryAt);
+        expired = true;
+      }
+    }
+    if (expired) void refetchChats({ cancelRefetch: false });
+  }, [chats, snapshotAgeMs, refetchChats]);
   const tabs = host.listSlot('conversation.detail.tabs'),
     selected = tabs.find((item) => item.value.id === tab) ?? tabs[0];
   const currentRun = status?.runs.find(
@@ -576,10 +615,16 @@ function ChatPage() {
         </Drawer>
       )}
       <div
-        className={`chat-layout ${listCollapsed ? 'chat-list-collapsed' : ''}`}
+        className={`chat-layout ${listCollapsed ? 'chat-list-collapsed' : ''} ${directoryOpen ? 'chat-directory-open' : ''}`}
         style={{ '--chat-width': `${width}px` } as CSSProperties}
       >
         <section className="panel chat-list">
+          <div className="chat-directory-heading">
+            <strong>切换会话</strong>
+            <Action type="button" onClick={() => setDirectoryOpen(false)}>
+              返回当前会话
+            </Action>
+          </div>
           <Action
             className="sidebar-resizer"
             aria-label="调整会话列表宽度"
@@ -639,6 +684,8 @@ function ChatPage() {
             chosen={chosen}
             choose={setChosen}
             select={selectChat}
+            snapshotAgeMs={snapshotAgeMs}
+            stale={pressureStale}
           />
           <div className="new-chat">
             <Action className="primary" onClick={() => setAdding(true)}>
@@ -733,6 +780,7 @@ function ChatPage() {
             </div>
             <div className="row">
               <Action
+                className="chat-desktop-list-toggle"
                 aria-expanded={!listCollapsed}
                 onClick={() => {
                   setListCollapsed(!listCollapsed);
@@ -741,49 +789,73 @@ function ChatPage() {
               >
                 {listCollapsed ? '展开会话列表' : '收起会话列表'}
               </Action>
-              {chatKey !== 'default' && (
-                <>
-                  <Action onClick={() => void patch(chatKey, { pinned: !current?.pinnedAt })}>
-                    {current?.pinnedAt ? '取消置顶' : '置顶'}
-                  </Action>
-                  <Action
-                    onClick={async () => {
-                      await dialogs.prompt({
-                        title: '重命名会话',
-                        label: '会话名称',
-                        initialValue: current?.alias || '',
-                        placeholder: current?.name || '输入便于辨认的名称',
-                        allowEmpty: true,
-                        maxLength: 160,
-                        description: `为「${current?.displayName || '当前会话'}」设置管理名称。`,
-                        hint: '留空可恢复 QQ 群名称或好友备注，不会修改 QQ 中的名称。',
-                        onSubmit: async (alias) => {
-                          await host.api.request(`/api/chats/${enc(chatKey)}`, {
-                            method: 'PATCH',
-                            body: JSON.stringify({ alias }),
+              <Action
+                type="button"
+                className="chat-mobile-list-toggle"
+                aria-expanded={directoryOpen}
+                onClick={() => setDirectoryOpen(true)}
+              >
+                切换会话
+              </Action>
+              <details
+                className="action-menu"
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    e.currentTarget.open = false;
+                    e.currentTarget.querySelector('summary')?.focus();
+                  }
+                }}
+                onClickCapture={(e) => {
+                  if ((e.target as HTMLElement).closest('button')) {
+                    // Dialogs restore their opening focus. Close the menu before
+                    // the action runs so they return to a visible trigger.
+                    e.currentTarget.open = false;
+                    e.currentTarget.querySelector('summary')?.focus();
+                  }
+                }}
+              >
+                <summary>更多 ▾</summary>
+                <div className="menu-items">
+                  {chatKey !== 'default' && (
+                    <>
+                      <Action
+                        type="button"
+                        aria-expanded={composerOpen}
+                        aria-controls="chat-manual-composer"
+                        onClick={() => setComposerOpen(!composerOpen)}
+                      >
+                        {composerOpen ? '收起输入框' : '人工发送'}
+                      </Action>
+                      <Action onClick={() => void patch(chatKey, { pinned: !current?.pinnedAt })}>
+                        {current?.pinnedAt ? '取消置顶' : '置顶'}
+                      </Action>
+                      <Action
+                        onClick={async () => {
+                          await dialogs.prompt({
+                            title: '重命名会话',
+                            label: '会话名称',
+                            initialValue: current?.alias || '',
+                            placeholder: current?.name || '输入便于辨认的名称',
+                            allowEmpty: true,
+                            maxLength: 160,
+                            description: `为「${current?.displayName || '当前会话'}」设置管理名称。`,
+                            hint: '留空可恢复 QQ 群名称或好友备注，不会修改 QQ 中的名称。',
+                            onSubmit: async (alias) => {
+                              await host.api.request(`/api/chats/${enc(chatKey)}`, {
+                                method: 'PATCH',
+                                body: JSON.stringify({ alias }),
+                              });
+                              refresh();
+                              setNotice('会话名称已更新');
+                            },
                           });
-                          refresh();
-                          setNotice('会话名称已更新');
-                        },
-                      });
-                    }}
-                  >
-                    重命名
-                  </Action>
-                  <Action onClick={() => void patch(chatKey, { online: !current?.online })}>
-                    {current?.online ? '下线' : '上线'}
-                  </Action>
-                  <details
-                    className="action-menu"
-                    onKeyDown={(e) => {
-                      if (e.key === 'Escape') e.currentTarget.open = false;
-                    }}
-                    onClick={(e) => {
-                      if ((e.target as HTMLElement).closest('button')) e.currentTarget.open = false;
-                    }}
-                  >
-                    <summary>更多 ▾</summary>
-                    <div className="menu-items">
+                        }}
+                      >
+                        重命名
+                      </Action>
+                      <Action onClick={() => void patch(chatKey, { online: !current?.online })}>
+                        {current?.online ? '下线' : '上线'}
+                      </Action>
                       <Action onClick={() => void patch(chatKey, { denied: !current?.denied })}>
                         {current?.denied ? '解除屏蔽' : '屏蔽'}
                       </Action>
@@ -819,14 +891,21 @@ function ChatPage() {
                       >
                         重试处理
                       </Action>
-                    </div>
-                  </details>
-                </>
-              )}
-              <Action onClick={exportData}>导出记录</Action>
+                    </>
+                  )}
+                  <Action onClick={exportData}>导出记录</Action>
+                </div>
+              </details>
               <Slot point="conversation.detail.header-actions" context={context} />
             </div>
           </div>
+          <RateLimitPanel
+            snapshot={current?.rateLimit}
+            ageMs={snapshotAgeMs}
+            stale={pressureStale}
+            aggregate={chatKey === 'default'}
+            loading={chatsLoading}
+          />
           <div className="tabs" role="tablist">
             {tabs.map(({ owner, value }) => (
               <Action
@@ -853,9 +932,10 @@ function ChatPage() {
               </PluginBoundary>
             )}
           </div>
-          {chatKey !== 'default' && (
-            <form className="composer" onSubmit={send}>
+          {chatKey !== 'default' && composerOpen && (
+            <form id="chat-manual-composer" className="composer" onSubmit={send}>
               <textarea
+                ref={composerInput}
                 rows={1}
                 aria-label={status?.demo ? '演示消息' : '人工消息'}
                 placeholder={status?.demo ? '发送演示消息' : '向当前会话发送人工消息'}
@@ -866,6 +946,9 @@ function ChatPage() {
                 <small>{status?.demo ? '开发适配器' : '人工发送经过准入检查及发送队列'}</small>
                 <Action className="primary" disabled={pending || !text.trim()}>
                   {status?.demo ? '发送消息 ↗' : '发送人工消息'}
+                </Action>
+                <Action type="button" onClick={() => setComposerOpen(false)}>
+                  收起输入框
                 </Action>
               </div>
             </form>

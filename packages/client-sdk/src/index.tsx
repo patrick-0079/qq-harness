@@ -9,10 +9,24 @@ import {
   type ReactNode,
 } from 'react';
 import { QueryClient } from '@tanstack/react-query';
-import type { PluginDto } from '@qq-harness/contracts';
+import type { ChatSettings, PluginDto, PublicConfig } from '@qq-harness/contracts';
 
 export interface SlotProps {
   context: Record<string, unknown>;
+}
+// Settings contributions edit the shared draft so save and restore retain one owner.
+export interface ConversationSettingsContext {
+  chatKey: string;
+  settings: ChatSettings;
+  config?: PublicConfig;
+  changeSettings: (patch: Partial<ChatSettings>) => void;
+}
+const ConversationSettings = createContext<ConversationSettingsContext | null>(null);
+export const ConversationSettingsProvider = ConversationSettings.Provider;
+export function useConversationSettings() {
+  const settings = useContext(ConversationSettings);
+  if (!settings) throw new Error('会话设置上下文未挂载');
+  return settings;
 }
 export interface PageContribution {
   hidden?: boolean;
@@ -50,6 +64,8 @@ export interface ClientPlugin {
 export const defineClientPlugin = (value: ClientPlugin) => value;
 export { DialogHost, Drawer, dialogs } from './dialogs.js';
 export { Icon } from './icon.js';
+export { ModelPicker, ModelConnectionTest } from './model-picker.js';
+export { createQueryEventInvalidator, type LiveQueryMeta } from './live-query.js';
 export { DesignProvider, Action, Toggle, Selection, Markdown } from './ui.js';
 import { dialogs } from './dialogs.js';
 let dirtyForms = 0;
@@ -111,15 +127,23 @@ export class ApiClient {
     private signal?: AbortSignal,
   ) {}
   scoped(signal: AbortSignal) {
-    return new ApiClient(this.token, signal);
+    return new ApiClient(this.token, this.signal ? AbortSignal.any([this.signal, signal]) : signal);
+  }
+  private requestSignal(signal?: AbortSignal | null) {
+    return AbortSignal.any([
+      ...(this.signal ? [this.signal] : []),
+      ...(signal ? [signal] : []),
+      AbortSignal.timeout(15000),
+    ]);
   }
   async request<T>(path: string, options: RequestInit = {}): Promise<T> {
     const token = this.token();
+    const signal = this.requestSignal(options.signal);
     if (token && (this.sessionToken !== token || Date.now() - this.sessionAt > 3600000)) {
       const session = await fetch('/api/session', {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
-        signal: this.signal ?? options.signal,
+        signal,
       });
       if (!session.ok) throw new Error('管理令牌无效');
       this.sessionToken = token;
@@ -127,15 +151,7 @@ export class ApiClient {
     }
     const response = await fetch(path, {
       ...options,
-      signal: this.signal
-        ? AbortSignal.any([
-            this.signal,
-            ...(options.signal ? [options.signal] : []),
-            AbortSignal.timeout(15000),
-          ])
-        : options.signal
-          ? AbortSignal.any([options.signal, AbortSignal.timeout(15000)])
-          : AbortSignal.timeout(15000),
+      signal,
       headers: {
         'Content-Type': 'application/json',
         ...(this.token() ? { Authorization: `Bearer ${this.token()}` } : {}),
@@ -150,15 +166,7 @@ export class ApiClient {
   async blob(path: string, options: RequestInit = {}): Promise<Blob> {
     const response = await fetch(path, {
       ...options,
-      signal: this.signal
-        ? AbortSignal.any([
-            this.signal,
-            ...(options.signal ? [options.signal] : []),
-            AbortSignal.timeout(15000),
-          ])
-        : options.signal
-          ? AbortSignal.any([options.signal, AbortSignal.timeout(15000)])
-          : AbortSignal.timeout(15000),
+      signal: this.requestSignal(options.signal),
       headers: {
         ...(this.token() ? { Authorization: `Bearer ${this.token()}` } : {}),
         ...options.headers,
@@ -172,45 +180,76 @@ export class ApiClient {
     }
     return response.blob();
   }
-  async events(onEvent: (type: string) => void, signal: AbortSignal): Promise<void> {
+  async events(onEvent: (type: string, payload?: unknown) => void, signal: AbortSignal): Promise<void> {
+    if (this.signal) signal = AbortSignal.any([this.signal, signal]);
     while (!signal.aborted) {
       try {
         const response = await fetch('/api/events', {
           signal,
           headers: this.token() ? { Authorization: `Bearer ${this.token()}` } : {},
         });
-        if (!response.ok || !response.body) throw new Error(`SSE HTTP ${response.status}`);
-        // 重连时拉完整快照，避免依赖事件回放范围。
-        onEvent('hello');
+        if (!response.ok || !response.body) {
+          await response.body?.cancel().catch(() => {});
+          throw new Error(`SSE HTTP ${response.status}`);
+        }
         const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
-        for (;;) {
-          const chunk = await reader.read();
-          if (chunk.done) break;
-          buffer += decoder.decode(chunk.value, { stream: true }).replace(/\r\n/g, '\n');
-          let index: number;
-          while ((index = buffer.indexOf('\n\n')) >= 0) {
-            const event = buffer.slice(0, index);
-            buffer = buffer.slice(index + 2);
-            const type = /^event:\s*(.+)$/m.exec(event)?.[1];
-            if (type && type !== 'heartbeat') onEvent(type);
+        try {
+          signal.throwIfAborted();
+          // 重连时拉完整快照，避免依赖事件回放范围。
+          onEvent('hello');
+          const decoder = new TextDecoder();
+          let buffer = '';
+          let endedWithCR = false;
+          while (!signal.aborted) {
+            const chunk = await reader.read();
+            if (chunk.done || signal.aborted) break;
+            let decoded = decoder.decode(chunk.value, { stream: true });
+            if (!decoded) continue;
+            // A CRLF can straddle network chunks, including the event terminator.
+            if (endedWithCR && decoded.startsWith('\n')) decoded = decoded.slice(1);
+            endedWithCR = decoded.endsWith('\r');
+            buffer += decoded.replace(/\r\n?/g, '\n');
+            let index: number;
+            while (!signal.aborted && (index = buffer.indexOf('\n\n')) >= 0) {
+              if (index > 2 * 1024 * 1024) throw new Error('SSE 消息过大');
+              const event = buffer.slice(0, index);
+              buffer = buffer.slice(index + 2);
+              const type = /^event:\s*(.+)$/m.exec(event)?.[1];
+              if (type && type !== 'heartbeat') {
+                const data = event
+                  .split('\n')
+                  .filter((line) => line.startsWith('data:'))
+                  .map((line) => line.slice(5).trimStart())
+                  .join('\n');
+                let payload: unknown;
+                try {
+                  const parsed: unknown = JSON.parse(data);
+                  payload =
+                    parsed && typeof parsed === 'object' && 'payload' in parsed ? parsed.payload : parsed;
+                } catch {
+                  /* A malformed event still supports legacy refresh without exposing its data. */
+                }
+                onEvent(type, payload);
+              }
+            }
+            if (buffer.length > 2 * 1024 * 1024) throw new Error('SSE 消息过大');
           }
-          if (buffer.length > 2 * 1024 * 1024) throw new Error('SSE 消息过大');
+        } finally {
+          await reader.cancel().catch(() => {});
+          reader.releaseLock();
         }
       } catch {
         if (signal.aborted) return;
       }
+      if (signal.aborted) return;
       await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, 1000);
-        signal.addEventListener(
-          'abort',
-          () => {
-            clearTimeout(timer);
-            resolve();
-          },
-          { once: true },
-        );
+        const finish = () => {
+          clearTimeout(timer);
+          signal.removeEventListener('abort', finish);
+          resolve();
+        };
+        const timer = setTimeout(finish, 1000);
+        signal.addEventListener('abort', finish, { once: true });
       });
     }
   }
@@ -474,3 +513,4 @@ export function Slot({ point, context = {} }: { point: string; context?: Record<
     </>
   );
 }
+export { RecoverySettings } from './recovery-settings.js';

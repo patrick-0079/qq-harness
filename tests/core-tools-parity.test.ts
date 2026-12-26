@@ -351,7 +351,7 @@ test('消息查询分页、成员、详情、转发嵌套和图片关联；未�
 test('旧成员记忆与提醒参数接入新服务；删除和取消受会话隔离', async () => {
   const app = await boot(),
     storage = app.runtime.use(storageService);
-  storage.append({
+  const source = storage.append({
     id: '1',
     chatKey: 'group:1',
     senderId: '2',
@@ -367,11 +367,13 @@ test('旧成员记忆与提醒参数接入新服务；删除和取消受会话�
       userId: '2',
       target: '甲',
       content: '喜欢茶',
+      sourceIds: [source.localId],
     });
     expect(task.status).toBe('queued');
     requestId = task.id;
   });
-  expect((await waitMemoryRequest(app, requestId)).status).toBe('completed');
+  const result = await waitMemoryRequest(app, requestId);
+  expect(result.status, result.error).toBe('completed');
   await app.execute(async (_c, call) => {
     expect(JSON.stringify(await call('memory_query', { userId: '2' }))).toContain('喜欢茶');
     const task = await call('memory_remove', {

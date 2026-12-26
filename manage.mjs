@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { ServiceManager, resolvePm2, sanitize, tailFile } from './scripts/service-manager.mjs';
+import { loadLaunch } from './scripts/live-config.mjs';
+import { randomUUID } from 'node:crypto';
 
 const root = fileURLToPath(new URL('./', import.meta.url));
 const args = process.argv.slice(2),
@@ -22,6 +24,7 @@ const help = `QQ Harness 服务管理
   snowluma start|stop|status  单独操作 SnowLuma
   doctor                   执行本地上线预检
   save                     保存当前 PM2 进程清单供 resurrect 恢复
+  memory [MiB|off]          查看/设置 PM2 内存阈值；保存后 restart 生效
   remove                   从 PM2 移除本工程条目并保存
 默认使用 var/production；启动后控制台地址由 launch.json 决定。
 组件启动依照已保存的插件设置，协议同意与 QQ 登录在页面/QQ 窗口完成。`;
@@ -91,6 +94,21 @@ async function logs() {
 let manager;
 try {
   if (['help', '-h', '--help'].includes(command)) console.log(help);
+  else if (command === 'memory') {
+    const launch = loadLaunch(root);
+    const limit = args[1] === undefined ? launch.pm2MaxMemoryMiB : args[1] === 'off' ? 0 : Number(args[1]);
+    if (!Number.isInteger(limit) || limit < 0 || limit > 32768)
+      throw new Error('内存阈值必须为 0–32768 MiB，或 off');
+    if (args[1] !== undefined) {
+      const file = path.join(launch.dataDir, 'launch.json'), temporary = file + '.' + randomUUID() + '.tmp';
+      const saved = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+      try {
+        fs.writeFileSync(temporary, JSON.stringify({ ...saved, pm2MaxMemoryMiB: limit }, null, 2) + '\n');
+        fs.renameSync(temporary, file);
+      } finally { fs.rmSync(temporary, { force: true }); }
+    }
+    print({ pm2MaxMemoryMiB: limit, restartRequired: args[1] !== undefined });
+  }
   else if (command === 'logs') await logs();
   else if (command === 'doctor') {
     const child = spawn(process.execPath, ['--import', 'tsx', path.join(root, 'tools/preflight.ts')], {

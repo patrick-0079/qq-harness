@@ -28,6 +28,9 @@ export function loadLaunch(root) {
   }
   // 本机控制台可不设管理令牌；空值也必须覆盖继承环境，避免 PM2 保留旧令牌。
   const token = launch.token === undefined ? '' : launch.token;
+  const pm2MaxMemoryMiB = launch.pm2MaxMemoryMiB ?? 1024;
+  if (!Number.isInteger(pm2MaxMemoryMiB) || pm2MaxMemoryMiB < 0 || pm2MaxMemoryMiB > 32768)
+    throw new Error('pm2MaxMemoryMiB 必须为 0–32768 的整数，0 表示关闭 PM2 内存重启');
   if (
     !Number.isInteger(launch.port) ||
     launch.port < 1 ||
@@ -48,7 +51,7 @@ export function loadLaunch(root) {
   if (launch.extensionDirectory !== undefined) {
     managedExtensionDirectory(root,launch.extensionDirectory);
   }
-  return { ...launch, token, dataDir,releaseDirectory:releaseDirectory(root,launch.releaseDirectory),baseUrl: `http://127.0.0.1:${launch.port}` };
+  return { ...launch, token, pm2MaxMemoryMiB, dataDir,releaseDirectory:releaseDirectory(root,launch.releaseDirectory),baseUrl: `http://127.0.0.1:${launch.port}` };
 }
 
 export function liveEnvironment(root, inherited = process.env) {

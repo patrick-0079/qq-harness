@@ -13,6 +13,21 @@ export function mockMemory(messages: ModelMessage[]): ModelResponse {
   const request = context.request ?? {},
     memories: any[] = context.memories ?? [],
     calls: [string, unknown][] = [];
+  // The maintenance prompt deliberately omits the durable request's source list.
+  // Only IDs actually present in this bounded, text-only evidence batch are usable.
+  const sourceIds = [
+    ...new Set<number>(
+      (context.evidence ?? [])
+        .filter(
+          (entry: any) =>
+            Number.isSafeInteger(entry.localId) &&
+            entry.localId > 0 &&
+            typeof entry.text === 'string' &&
+            entry.text.trim(),
+        )
+        .map((entry: any) => entry.localId),
+    ),
+  ];
   const targets = [...memories, ...(context.notes ?? [])].filter((r) => request.targetIds?.includes(r.id));
   const write = (r: any, content: string, tier = r.tier) => ({
     id: r.id,
@@ -23,6 +38,7 @@ export function mockMemory(messages: ModelMessage[]): ModelResponse {
     key: r.key,
     title: r.document?.title,
     content,
+    sourceIds,
   });
   if (request.origin === 'schedule') {
     if (request.tier === 'short')
@@ -41,9 +57,28 @@ export function mockMemory(messages: ModelMessage[]): ModelResponse {
       }
     const from = request.tier === 'long' ? 'medium' : 'short';
     if (request.tier && request.tier !== 'short')
-      for (const record of memories.filter((r) => r.tier === from && r.document?.role !== 'persona')) {
-        const prior = memories.find((r) => r.tier === request.tier && r.key === record.key);
-        if (prior && prior.text === record.text) continue;
+      for (const record of memories.filter(
+        (r) => r.tier === from && (context.candidates ?? []).some((c: any) => c.id === r.id),
+      )) {
+        const prior = memories.find(
+          (r) =>
+            r.tier === request.tier &&
+            r.key === record.key &&
+            r.scope === record.scope &&
+            r.personId === record.personId,
+        );
+        if (record.truncated || (prior && prior.text === record.text)) {
+          calls.push([
+            'memory_dispose',
+            {
+              id: record.id,
+              expectedRevision: record.revision,
+              action: record.truncated ? 'defer' : 'keep',
+              reason: record.truncated ? '正文被截断，等待完整证据' : '当前层已有相同内容',
+            },
+          ]);
+          continue;
+        }
         calls.push([
           'memory_write',
           prior
@@ -87,7 +122,7 @@ export function mockMemory(messages: ModelMessage[]): ModelResponse {
     } catch {
       /* Free text is valid draft material. */
     }
-    calls.push(['scratchpad_write', { id: note?.id, expectedRevision: note?.revision, text }]);
+    calls.push(['scratchpad_write', { id: note?.id, expectedRevision: note?.revision, text, sourceIds }]);
   } else {
     let value: any;
     const text = String(request.instruction ?? '').replace(/^.*?[：:]/, '');
@@ -119,7 +154,7 @@ export function mockMemory(messages: ModelMessage[]): ModelResponse {
           key: value.key ?? 'development-note',
           title: value.key ?? '开发记忆',
           content: value.text,
-          sourceIds: request.sourceIds ?? [],
+          sourceIds,
         },
       ]);
   }

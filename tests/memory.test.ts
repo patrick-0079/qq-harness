@@ -95,11 +95,10 @@ test('SQLite 与文件仓储保留修订、待索引事件、游标及记事本�
     };
     repo.saveNote(note, 0);
     expect(repo.expireNotes(now + 999)).toBe(0);
-    expect(repo.expireNotes(now + 1000)).toBe(0);
-    repo.saveNote({ ...note, consolidatedAt: now + 500, revision: 2 }, 1);
     expect(repo.expireNotes(now + 1000)).toBe(1);
+    expect(repo.expireNotes(now + 1001)).toBe(0);
     expect(repo.note(note.id)?.status).toBe('expired');
-    expect(repo.noteHistory(note.id)).toHaveLength(3);
+    expect(repo.noteHistory(note.id)).toHaveLength(2);
     sqlite?.close();
     if (kind === 'file') expect(fileMemoryRepository(dir).record(initial.id)?.revision).toBe(2);
   }
@@ -208,7 +207,7 @@ test('三个维度隔离、旧文本兼容、敏感及私聊来源不跨会话',
   expect(memory.remove(local.id).status).toBe('deleted');
 });
 
-test('笔记修改保留历史，整理后进入短期并依次进入中期', async () => {
+test('有文本来源的笔记修改保留历史，单条证据进入短期但不机械升级中期', async () => {
   const app = await boot();
   const memory = app.runtime.use(memoryService),
     repo = app.runtime.use(memoryRepository);
@@ -237,7 +236,7 @@ test('笔记修改保留历史，整理后进入短期并依次进入中期', as
       .some(
         (record) => record.key === `scratchpad:${note.id}` && record.tier === 'medium' && !!record.document,
       ),
-  ).toBe(true);
+  ).toBe(false);
   const edited = memory.updateNote('group:1', note.id, { text: '改为下周讨论路线' });
   expect((await waitMemoryRequest(app, memory.consolidate('group:1'))).status).toBe('completed');
   await until(

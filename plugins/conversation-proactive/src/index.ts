@@ -1,10 +1,5 @@
 import { definePlugin } from '@qq-harness/plugin-sdk';
-import {
-  configService,
-  storageService,
-  conversationService,
-  accessService,
-} from '@qq-harness/domain';
+import { configService, storageService, conversationService, accessService } from '@qq-harness/domain';
 export interface TopicClock {
   lastId: number;
   nextAt: number;
@@ -19,10 +14,7 @@ export function nextTopicCheck(
   now: number,
 ) {
   const state =
-    previous &&
-    previous.lastId === last.localId &&
-    previous.idle === idle &&
-    previous.every === every
+    previous && previous.lastId === last.localId && previous.idle === idle && previous.every === every
       ? previous
       : {
           lastId: last.localId,
@@ -43,36 +35,59 @@ export const conversationProactive = definePlugin({
       storage = ctx.use(storageService),
       conversation = ctx.use(conversationService),
       access = ctx.use(accessService);
+    const known = new Set(storage.chatKeys ? storage.chatKeys() : storage.chats().map((c) => c.chatKey));
+    const latest = new Map<string, { localId: number; timestamp: number } | undefined>();
+    const dirty = new Set(known);
+    const clocks = new Map<string, TopicClock | undefined>();
+    let cfg = config.get();
+    const plans = new Map<string, ReturnType<typeof config.effective>>();
+    const refresh = () => {
+      cfg = config.get();
+      for (const key of [...cfg.admissions, ...Object.keys(cfg.profiles)]) known.add(key);
+      plans.clear();
+      for (const key of known) plans.set(key, config.effective(key));
+    };
+    refresh();
+    ctx.effect(
+      ctx.host.subscribe((event) => {
+        if (event.type === 'config.changed') refresh();
+        if (event.type === 'messages.changed') {
+          const key = (event.payload as { chatKey?: unknown })?.chatKey;
+          if (typeof key !== 'string' || !/^(group|private):\d+$/.test(key)) return;
+          known.add(key);
+          dirty.add(key);
+          if (!plans.has(key)) plans.set(key, config.effective(key));
+        }
+      }),
+    );
     const tick = () => {
-      const cfg = config.get();
       if (cfg.paused || ctx.signal.aborted) return;
-      for (const chatKey of new Set([
-        ...cfg.admissions,
-        ...Object.keys(cfg.profiles),
-        ...storage.chats().map((c) => c.chatKey),
-      ])) {
-        const settings = config.effective(chatKey),
+      for (const chatKey of known) {
+        const settings = plans.get(chatKey)!,
           p = settings.behavior.proactive;
-        if (
-          !p.enabled ||
-          !settings.online ||
-          settings.plugins[ctx.id] === false ||
-          !access.allowed(chatKey)
-        )
+        if (!p.enabled || !settings.online || settings.plugins[ctx.id] === false || !access.allowed(chatKey))
           continue;
-        const last = storage.queryMessages
-          ? storage.queryMessages([chatKey], { page: 1, pageSize: 1 }).items[0]
-          : storage.messages(chatKey).at(-1);
+        if (!latest.has(chatKey) || dirty.has(chatKey) || !storage.lastMessageMeta) {
+          // Compatibility stores may lack change events. Built-in stores only
+          // project id/time after a change, never decode media or COUNT.
+          const last = storage.lastMessageMeta
+            ? storage.lastMessageMeta(chatKey)
+            : storage.queryMessages
+              ? storage.queryMessages([chatKey], { page: 1, pageSize: 1 }).items[0]
+              : storage.messages(chatKey).at(-1);
+          latest.set(chatKey, last ? { localId: last.localId, timestamp: last.timestamp } : undefined);
+          dirty.delete(chatKey);
+        }
+        const last = latest.get(chatKey);
         if (!last) continue;
-        const previous = storage.state(ctx.id, chatKey) as TopicClock | undefined;
-        const result = nextTopicCheck(
-          previous,
-          last,
-          p.idleSeconds,
-          p.checkEverySeconds,
-          Date.now(),
-        );
-        if (previous !== result.state) storage.setState(ctx.id, chatKey, result.state);
+        if (!clocks.has(chatKey))
+          clocks.set(chatKey, storage.state(ctx.id, chatKey) as TopicClock | undefined);
+        const previous = clocks.get(chatKey);
+        const result = nextTopicCheck(previous, last, p.idleSeconds, p.checkEverySeconds, Date.now());
+        if (previous !== result.state) {
+          clocks.set(chatKey, result.state);
+          storage.setState(ctx.id, chatKey, result.state);
+        }
         if (!result.due) continue;
         const roll = Math.random(),
           passed = roll < p.probability;
@@ -98,7 +113,21 @@ export const conversationProactive = definePlugin({
         });
       }
     };
-    const timer = setInterval(tick, 1000);
-    ctx.effect(() => clearInterval(timer));
+    const timer = setInterval(() => {
+      try {
+        tick();
+      } catch (error) {
+        if (!ctx.signal.aborted) ctx.log('主动话题检查失败：' + String(error));
+      }
+    }, 1000);
+    timer.unref?.();
+    ctx.effect(() => {
+      clearInterval(timer);
+      known.clear();
+      latest.clear();
+      dirty.clear();
+      clocks.clear();
+      plans.clear();
+    });
   },
 });

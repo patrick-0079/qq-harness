@@ -12,6 +12,8 @@
 
 推送前使用 Gitleaks 检查完整历史：`gitleaks git . --log-opts=--all --redact=100`。仓库规则另外检测供应商凭据字面量和真实长度的会话标识；待提交文件也须在提交前单独扫描。
 
+[Image Console](image-console/README.md) 随本仓库提供，独立维护依赖和数据。已有部署可继续使用显式指定的服务目录和数据目录。升级前请确认设置指向原数据目录。
+
 ## 启动
 
 正式实例使用 [统一服务管理脚本与 PM2](doc/service-management.md)：`node manage.mjs start|stop|restart|status`，日志用 `node manage.mjs logs -f`。首次上线流程见 [操作手册](doc/go-live.md)。下述 npm start 是开发演示入口。
@@ -22,7 +24,8 @@
 
 ```powershell
 cd D:\QQAgent\qq-harness
-npm install --proxy=http://127.0.0.1:7897 --https-proxy=http://127.0.0.1:7897
+npm ci
+npm ci --prefix image-console
 npm run build
 npm start
 ```
@@ -74,7 +77,9 @@ npm run test:e2e
 
 开发契约见 [插件开发](doc/plugins.md)、[实际架构与行为](doc/architecture.md)。
 
-完整图表见 [系统结构与消息流](doc/system-map.md)、[40 个插件的依赖清单与图](doc/plugin-dependencies.md)。本轮审查结果及测试说明见 [设计与缺陷检查报告](doc/review-2026-10-26.md)。依赖清单可用 `npm run docs:dependencies` 从定义重新生成，并用 `npm run check:dependencies` 检查文档漂移。项目文档统一位于 `doc/`。
+完整图表见 [系统结构与消息流](doc/system-map.md)、[插件依赖清单与图](doc/plugin-dependencies.md)。本轮审查结果及测试说明见 [设计与缺陷检查报告](doc/review-2026-10-26.md)。依赖清单可用 `npm run docs:dependencies` 从定义重新生成，并用 `npm run check:dependencies` 检查文档漂移。项目文档统一位于 `doc/`。
+
+AI 生图插件启动并调用独立的 Image Console；模型、密钥、队列、额度、提示词和归档由该服务统一管理，插件负责会话权限和 QQ 发送。支持文生图、图生图，会话默认关闭。配置入口保留在「设置 → 模型接入」，演示模式使用隔离的 mock 网络适配器。见 [生图配置与使用](doc/image-generation.md)。
 
 分层记忆由 `agent-memory` 插件提供，内容按需查询；会话记事本支持 Agent 增删查改和到期整理。见 [完整使用指南](doc/memory-guide.md)、[API 与工具](doc/memory-api.md)、[运行手册](doc/memory-operations.md)、[评测与训练数据](doc/memory-evaluation.md)。
 
@@ -94,7 +99,7 @@ npm run test:e2e
 
 上线准备、配置迁移结果、启动和回退步骤见 [上线操作手册](doc/go-live.md)。便携 QQ 的独立程序准备与插件说明见 [便携 QQ](doc/qq-portable.md)。`npm run live:check` 只读检查本地上线配置和产物；`npm run start:live` 使用已迁移的 `var/production` 启动，需按操作手册先停止旧消费者。
 
-先在演示实例「设置」中填写管理员的模型 Base URL、模型名、API Key；在会话页添加获准会话，再退出实例。OneBot URL/令牌通过配置 API 或离线编辑**本工程** `var/local/config.json` 提供，随后运行：
+先在「设置 → 模型接入」的渠道目录中配置 Base URL、API Key 和模型列表，再为聊天、记忆整理选择渠道与模型；记忆也可跟随聊天模型，无需重复填写地址和密钥。会话独立设置提供相同的选择入口。「测试连通性」会发送简短文字并显示回复和耗时，已配置渠道中的模型无需先保存选择即可测试；需要启用 OpenAI 兼容模型插件，演示 mock 不会伪造成功结果。原有手动接入保留在折叠区。在会话页添加获准会话，再退出实例。OneBot URL/令牌通过配置 API 或离线编辑**本工程** `var/local/config.json` 提供，随后运行：
 
 ```powershell
 node dist/server/main.mjs --live

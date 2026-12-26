@@ -38,7 +38,7 @@ function program(dir: string) {
     fs.writeFileSync(path.join(dir, name), content);
   }
 }
-async function boot(allowLaunch = true, startupGraceMs = 40) {
+async function boot(allowLaunch = true, startupGraceMs = 40, beforeAutoStart?: (signal: AbortSignal) => Promise<void>) {
   const root = temporary(),
     directory = path.join(root, '中文 space QQ'),
     dataDirectory = path.join(root, 'QQ data');
@@ -63,6 +63,7 @@ async function boot(allowLaunch = true, startupGraceMs = 40) {
       dataDirectory,
       driver,
       startupGraceMs,
+      beforeAutoStart,
       lockRoot: path.join(root, 'locks'),
     },
   });
@@ -208,4 +209,42 @@ test('假启动器立即退出时启动 API 报错，不误报已运行且释放
   expect((await f.runtime.status()).message).toContain('23');
   await f.runtime.start();
   expect((await f.runtime.status()).owned).toBe(true);
+});
+
+test('QQ 自动启动短命进程达到上限后停止，插件重载保留预算，手动启动可恢复', async () => {
+  const f = await boot(true, 800);
+  vi.mocked(f.driver.launch).mockImplementation(() =>
+    spawn(process.execPath, ['-e', 'process.exit(23)'], { windowsHide: true, stdio: 'ignore' }));
+  f.runtime.configure({ autoStart: true, autoRestart: true, maxConsecutiveFailures: 2, retryDelayMs: 1000 });
+  await vi.waitFor(async () => expect((await f.runtime.status()).recovery?.exhausted).toBe(true), { timeout: 6000 });
+  expect(f.driver.launch).toHaveBeenCalledTimes(2);
+  await f.app.runtime.setEnabled('qq-portable', false);
+  await f.app.runtime.setEnabled('qq-portable', true);
+  const next = f.app.runtime.use(qqPortableService);
+  await new Promise(resolve => setTimeout(resolve, 1100));
+  expect(f.driver.launch).toHaveBeenCalledTimes(2);
+  expect((await next.status()).recovery?.consecutiveFailures).toBe(2);
+  vi.mocked(f.driver.launch).mockImplementation(() =>
+    spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { windowsHide: true, stdio: 'ignore' }));
+  await next.start();
+  expect((await next.status()).recovery).toMatchObject({ exhausted: false, suspended: false, consecutiveFailures: 0 });
+  await next.stop();
+  await f.app.runtime.setEnabled('qq-portable', false);
+  await f.app.runtime.setEnabled('qq-portable', true);
+  await new Promise(resolve => setTimeout(resolve, 1100));
+  expect(f.driver.launch).toHaveBeenCalledTimes(3);
+  expect((await f.app.runtime.use(qqPortableService).status()).recovery?.suspended).toBe(true);
+});
+
+test('等待自动启动前置条件时手动停止，迟到就绪不会启动 QQ', async () => {
+  let release!: () => void;
+  const ready = new Promise<void>(resolve => { release = resolve; });
+  const prerequisite = vi.fn(async () => ready);
+  const f = await boot(true, 40, prerequisite);
+  f.runtime.configure({ autoStart: true, autoRestart: true, retryDelayMs: 1000 });
+  await vi.waitFor(() => expect(prerequisite).toHaveBeenCalledTimes(1), { timeout: 3000 });
+  await f.runtime.stop();
+  release();
+  await new Promise(resolve => setTimeout(resolve, 100));
+  expect(f.driver.launch).not.toHaveBeenCalled();
 });

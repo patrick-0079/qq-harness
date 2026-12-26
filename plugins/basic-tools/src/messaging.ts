@@ -63,7 +63,7 @@ export function registerMessaging(ctx: PluginContext) {
     category: 'messaging',
     core: true,
     description:
-      '向当前会话发送消息。messages 必须为字符串数组，单条也传数组，如 ["在的"]；每个元素是一条消息。普通分句拆为数组元素，代码或表格保留必要换行。每条可含 ⟦reply:消息ID⟧ 引用和多个 ⟦at:QQ号⟧ 提及；每条仅首个引用生效，可同时引用和@，控制标记不显示。遵守本轮回复消息条数上限。',
+      '向当前会话发送消息。messages 必须为字符串数组，单条也传数组，如 ["在的"]；每个元素是一条消息。普通分句拆为数组元素，代码或表格保留必要换行。引用请照抄 ⟦reply:消息ID⟧，真正@群成员请用 ⟦at:QQ号⟧，不要只写@昵称；每条仅首个引用生效，可同时引用和@多人，控制标记不显示。群聊正文中独立的@QQ号也会转换为原生提及，邮箱、链接和代码除外。遵守本轮回复消息条数上限。',
     parameters: {
       type: 'object',
       properties: {
@@ -104,6 +104,7 @@ export function registerMessaging(ctx: PluginContext) {
           if (!result.duplicate) context.sent += result.sentCount ?? 1;
           results.push({ index, ...result });
           if (result.failedParts?.some((p) => p.error.includes('本轮回复消息上限'))) break;
+          if (outbound.rateLimitStatus?.(context.chatKey).limited) break;
         } catch (error) {
           context.run.signal.throwIfAborted();
           results.push({
@@ -111,6 +112,7 @@ export function registerMessaging(ctx: PluginContext) {
             error: error instanceof Error ? error.message : String(error),
           });
           if (error instanceof Error && error.message.includes('本轮回复消息上限')) break;
+          if (outbound.rateLimitStatus?.(context.chatKey).limited) break;
         }
       }
       const failed = results.flatMap((r) =>
@@ -118,6 +120,7 @@ export function registerMessaging(ctx: PluginContext) {
       );
       const uncertain = failed.some((r) => /发送.*(?:未知|不能.*重发)/.test(r.error ?? ''));
       const limitReached = failed.some((r) => r.error?.includes('本轮回复消息上限'));
+      const rateLimited = outbound.rateLimitStatus?.(context.chatKey).limited === true;
       if (args.stop) {
         context.stopRequested = true;
         context.finish =
@@ -135,15 +138,18 @@ export function registerMessaging(ctx: PluginContext) {
         results,
         failed,
         ...(limitReached ? { limitReached: true } : {}),
+        ...(rateLimited ? { rateLimited: true } : {}),
         ...(!results.some((r) => r.id) ? { isError: true } : {}),
         ...(uncertain ? { uncertain: true } : {}),
         note: limitReached
           ? '已达到本轮回复消息上限，本轮立即终止；剩余消息不会发送，禁止重试。'
           : uncertain
             ? '部分发送结果未知，请先核对聊天记录，成功项和结果未知项均不要直接重发。'
-            : failed.length
-              ? '成功项不要重发，仅明确失败项可重试。'
-              : '已发送，不要额外汇报“已发送”。',
+            : rateLimited
+              ? '会话发送限流，剩余输出不发送，停止发送或重试；额度恢复后会自动消费堆积消息。'
+              : failed.length
+                ? '成功项不要重发，仅明确失败项可重试。'
+                : '已发送，不要额外汇报“已发送”。',
       };
     },
   });

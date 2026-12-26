@@ -89,16 +89,30 @@ export function conversationContext(
 ) {
   const unread = new Set(triggers.map((m) => m.localId));
   const count = settings.behavior.historyCount;
-  const read = storage
-    .messages(chatKey)
-    .filter(
-      (m) =>
-        !unread.has(m.localId) &&
-        (includeUnreadHistory || m.read || m.self) &&
-        (m.self || access.allowed(chatKey, m.senderId)),
-    );
-  const history = count > 0 ? read.slice(-count) : [];
   const anchor = settings.behavior.promptAnchor;
+  const allowed = (m: StoredMessage) =>
+    !unread.has(m.localId) &&
+    (includeUnreadHistory || m.read || m.self) &&
+    (m.self || access.allowed(chatKey, m.senderId));
+  let read: StoredMessage[] = [];
+  if (count > 0 && storage.historyTextMessages) {
+    // Read enough allowed rows to retain a prompt anchor or detect its overflow.
+    // Excluded senders are skipped page by page without ever retaining all history.
+    const wanted = count + (anchor.enabled ? anchor.maxExtraRead + 1 : 0);
+    let beforeId: number | undefined;
+    while (read.length < wanted) {
+      const batch = storage.historyTextMessages(chatKey, {
+        beforeId,
+        limit: Math.min(128, wanted - read.length + unread.size),
+        includeUnread: includeUnreadHistory,
+      });
+      if (!batch.length) break;
+      read = [...batch.filter(allowed), ...read];
+      beforeId = batch[0]!.localId;
+    }
+    read = read.slice(-wanted);
+  } else if (count > 0) read = storage.messages(chatKey).filter(allowed);
+  const history = count > 0 ? read.slice(-count) : [];
   const signature = createHash('sha256')
     .update(
       JSON.stringify({

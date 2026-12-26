@@ -1,5 +1,5 @@
 const secretKey =
-  /api.?key|access.?token|secret|credential|authorization|password|cookie|providerkeys|^token$|^bottoken$|^(?:opencodeGo|deepseek|glm)Key$/i;
+  /api.?key|access.?key|access.?token|secret|credential|signature|^policy$|authorization|password|cookie|providerkeys|^token$|^bottoken$|^(?:opencodeGo|commandCode|deepseek|glm)Key$/i;
 const object = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === 'object' && !Array.isArray(v);
 const mask = (v: unknown): unknown =>
@@ -48,11 +48,14 @@ export function stripSessionSecrets(value: unknown): any {
       .map(([k, v]) => [k, stripSessionSecrets(v)]),
   );
 }
-export function redactKnownSecrets(value: unknown, source: unknown): any {
+export function redactKnownSecrets(value: unknown, source: unknown, mapString?: (value: string) => unknown): any {
   const values = new Set<string>();
   const collect = (v: unknown, sensitive = false) => {
     if (typeof v === 'string') {
-      if (sensitive && v && v !== '******') values.add(v);
+      if (sensitive && v && v !== '******') {
+        values.add(v);
+        if (v.trim() && v.trim() !== '******') values.add(v.trim());
+      }
       return;
     }
     if (Array.isArray(v)) {
@@ -65,7 +68,7 @@ export function redactKnownSecrets(value: unknown, source: unknown): any {
           item,
           sensitive ||
             secretKey.test(key) ||
-            /^(?:deepseek|glm|opencodeGo|mimo|bocha|baidu|metaso|zhipu)Key$/i.test(key),
+            /^(?:deepseek|glm|opencodeGo|commandCode|mimo|bocha|baidu|metaso|zhipu)Key$/i.test(key),
         );
   };
   collect(source);
@@ -74,11 +77,17 @@ export function redactKnownSecrets(value: unknown, source: unknown): any {
       if (secretKey.test(key) || /^authorization$/i.test(key))
         return typeof item === 'boolean' ? item : item ? '[REDACTED]' : item;
       if (typeof item === 'string') {
+        // Optional trace attachments keep their original bodies. Existing scalar
+        // credential protection remains unchanged for callers without attachments.
+        if (mapString) {
+          const mapped = mapString(item);
+          if (mapped !== item) return mapped;
+        }
         let text = item;
         for (const secret of [...values].sort((a, b) => b.length - a.length))
           text = text.split(secret).join('[REDACTED]');
         return text
-          .replace(/([?&](?:api_key|access_token|token)=)[^&\s]+/gi, '$1[REDACTED]')
+          .replace(/([?&](?:api_key|access_?key|access_token|token|signature|signatureNonce|x-oss-[\w-]+|policy)=)[^&\s]+/gi, '$1[REDACTED]')
           .replace(/\bBearer\s+[A-Za-z0-9._~+\/-]+/gi, 'Bearer [REDACTED]');
       }
       return item;

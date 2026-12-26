@@ -31,7 +31,7 @@ export function BehaviorForm({
               (!prefix || k !== 'private') &&
               (chatKind === 'default' || (chatKind === 'private' ? k === 'private' : k !== 'private')),
           )
-          .map((key, i) => (
+          .map((key) => (
             <tr key={key}>
               <td>
                 {prefix}
@@ -306,6 +306,57 @@ export function BehaviorForm({
           )}
         </>
       )}
+      <h3 className="settings-divider">会话发送限流</h3>
+      <p className="muted">
+        默认不限流。按滚动时间窗口累计当前会话的实际发送条数，拆分后的消息逐条计数。
+        达到上限后暂停所有聊天触发，保留最新的堆积消息，额度恢复后自动消费。运维指令不受影响。
+      </p>
+      <label className="toggle-row">
+        <Toggle
+          aria-label="启用会话发送限流"
+          checked={v.rateLimit.enabled}
+          onChange={(e) => patch({ rateLimit: { ...v.rateLimit, enabled: e.target.checked } })}
+        />
+        启用会话发送限流
+      </label>
+      <div className="form-grid">
+        <label>
+          限流窗口（分钟）
+          <input
+            type="number"
+            min="1"
+            max="10080"
+            disabled={!v.rateLimit.enabled}
+            value={v.rateLimit.windowMinutes}
+            onChange={(e) => patch({ rateLimit: { ...v.rateLimit, windowMinutes: Number(e.target.value) } })}
+          />
+        </label>
+        <label>
+          窗口内最多发送条数
+          <input
+            type="number"
+            min="1"
+            max="10000"
+            disabled={!v.rateLimit.enabled}
+            value={v.rateLimit.maxMessages}
+            onChange={(e) => patch({ rateLimit: { ...v.rateLimit, maxMessages: Number(e.target.value) } })}
+          />
+        </label>
+        <label>
+          限流堆积消息上限
+          <input
+            type="number"
+            min="1"
+            max="10000"
+            disabled={!v.rateLimit.enabled}
+            value={v.rateLimit.maxPendingMessages}
+            onChange={(e) =>
+              patch({ rateLimit: { ...v.rateLimit, maxPendingMessages: Number(e.target.value) } })
+            }
+          />
+          <small>超过上限的最早消息转为已读历史，不删除聊天记录。</small>
+        </label>
+      </div>
       <h3 className="settings-divider">上下文、未读与活跃期</h3>
       <div className="form-grid">
         <label>

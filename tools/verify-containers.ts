@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { createApplication } from '../apps/server/src/app.js';
 import { containerRuntimeService, containerJobsService, adapterService } from '@qq-harness/domain';
 import { runContainerCli } from '@qq-harness/container-runtime';
-import type { ContainerInfo } from '@qq-harness/contracts';
+import { CONTAINER_WORKSPACE, type ContainerInfo } from '@qq-harness/contracts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const engine = process.argv.find((v) => v.startsWith('--engine='))?.slice(9) ?? 'podman';
@@ -85,7 +85,7 @@ try {
   );
   let timedOut = false;
   try {
-    await runtime.execute(chatKey, { command: 'sleep 60', timeoutMs: 1500 });
+    await runtime.execute(chatKey, { command: 'sleep 60', workdir: CONTAINER_WORKSPACE, timeoutMs: 1500 });
   } catch {
     timedOut = true;
   }

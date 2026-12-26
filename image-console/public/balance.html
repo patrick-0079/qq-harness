@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>渠道余额 · Image Console</title>
+    <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/balance.css" />
+    <script type="module" src="/balance.js"></script>
+  </head>
+  <body>
+    <aside class="sidebar">
+      <a class="brand" href="/"><span class="brand-icon">I<span>↗</span></span><span>image<span class="brand-sub">LOCAL CONSOLE</span></span></a>
+      <p class="nav-caption">工作空间</p>
+      <a class="nav-item" href="/generate">✦ 生图工作台</a>
+      <a class="nav-item" href="/">▤ 生成任务<span class="nav-count" id="nav-total">—</span></a>
+      <a class="nav-item selected" href="/balance" aria-current="page">◈ 渠道余额</a>
+      <a class="nav-item" href="/settings">⚙ 运行设置</a>
+      <a class="nav-item" href="https://resonate.feishu.cn/wiki/UAMVw67NcifQHukf8fpccgS5n6d" target="_blank" rel="noopener noreferrer">↗ LiblibAI 文档</a>
+      <a class="nav-item" href="https://developers.openai.com/api/docs/guides/image-generation" target="_blank" rel="noopener noreferrer">↗ OpenAI 文档</a>
+      <div class="sidebar-note"><span class="local-dot"></span>本机工作空间<p>任务与记录保存在本地<br />关闭页面后，服务仍可运行。</p></div>
+      <div class="sidebar-footer"><span class="avatar">IC</span><span>Image Console<small>Node.js · v1.0</small></span></div>
+    </aside>
+    <main>
+      <header class="topbar"><span>工作空间 <span class="slash">/</span> <strong>渠道余额</strong></span><a href="/settings" class="text-button">供应商与代理设置 ↗</a></header>
+      <div class="workspace balance-workspace">
+        <section class="page-heading">
+          <div><p class="eyebrow">CHANNEL BALANCES</p><h1>渠道余额与消耗</h1><p>查看渠道余额；无法查询余额时，展示已记录的消耗。</p></div>
+          <button id="refresh-balance" class="primary" type="button">立即刷新</button>
+        </section>
+        <div class="balance-refresh" role="status" aria-live="polite"><span id="refresh-status">正在查询…</span><span id="refresh-policy">页面可见时，每 60 秒刷新一次</span></div>
+        <p id="balance-error" class="balance-error hidden" role="alert"></p>
+        <div class="balance-grid">
+          <section class="balance-card" id="liblib-card" aria-labelledby="liblib-heading">
+            <div class="balance-card-heading"><h2 id="liblib-heading">LiblibAI</h2><span id="liblib-status" class="balance-status">查询中</span></div>
+            <p class="balance-label" id="liblib-label">API 账户剩余积分</p>
+            <div class="balance-amount"><strong id="liblib-amount">—</strong><span>积分</span></div>
+            <p id="liblib-message" class="balance-message">正在查询供应商…</p>
+            <p id="liblib-note" class="balance-note"></p>
+            <p id="liblib-consumption" class="balance-note"></p>
+            <p id="liblib-time" class="balance-time">尚未查询</p>
+            <a class="balance-link" href="https://www.liblib.art/apis" target="_blank" rel="noopener noreferrer">打开 LiblibAI 控制台 ↗</a>
+          </section>
+          <section class="balance-card" id="openai-card" aria-labelledby="openai-heading">
+            <div class="balance-card-heading"><h2 id="openai-heading">OpenAI</h2><span id="openai-status" class="balance-status">查询中</span></div>
+            <p class="balance-label" id="openai-label">已消耗金额（估算）</p>
+            <div class="balance-amount"><strong id="openai-amount">—</strong><span>USD</span></div>
+            <p id="openai-message" class="balance-message">正在检查查询能力…</p>
+            <p id="openai-note" class="balance-note">本地任务费用估算不代表账户可用余额。</p>
+            <p id="openai-consumption" class="balance-note"></p>
+            <p id="openai-time" class="balance-time">尚未查询</p>
+            <a class="balance-link" href="https://platform.openai.com/settings/organization/billing/overview" target="_blank" rel="noopener noreferrer">打开 OpenAI 官方账单 ↗</a>
+          </section>
+        </div>
+      </div>
+    </main>
+  </body>
+</html>

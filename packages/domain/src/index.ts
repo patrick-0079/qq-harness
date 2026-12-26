@@ -1,9 +1,14 @@
 import { service, type Disposer, type PluginContext, type RunContext } from '@qq-harness/plugin-sdk';
 export * from './containers.js';
+export * from './image-generation.js';
+export * from './memory-evidence.js';
+export * from './diagnostics.js';
+export * from './archive-query.js';
 import type {
   Archive,
   ChatSettings,
   ChatSummary,
+  ChatRateLimitSnapshot,
   HarnessConfig,
   IncomingMessage,
   PublicConfig,
@@ -20,6 +25,8 @@ import type {
 export interface ConfigService {
   initialOperations?(): unknown;
   get(): HarnessConfig;
+  /** Detached section for hot paths; avoids cloning unrelated personas and provider catalogs. */
+  section?<K extends keyof HarnessConfig>(key: K): HarnessConfig[K];
   public(): PublicConfig;
   effective(chatKey: string): ChatSettings;
   patch(patch: unknown): void;
@@ -29,6 +36,15 @@ export interface ConfigService {
   saveMemorySchedule(chatKey: string | undefined, patch: unknown | null): void;
 }
 export const configService = service<ConfigService>('harness.config');
+export interface OperationsAlert {
+  id: string;
+  source: string;
+  title: string;
+  message: string;
+}
+export const operationsAlertService = service<{ alert(input: OperationsAlert): void }>(
+  'harness.operations.alerts',
+);
 export interface SystemControlService {
   get(): import('@qq-harness/contracts').SystemPresence;
   change(input: unknown, source: string, actor: string): import('@qq-harness/contracts').SystemPresence;
@@ -36,6 +52,7 @@ export interface SystemControlService {
   authorized(message: IncomingMessage): boolean;
   issue(message: IncomingMessage): string;
   grantReply(run: RunContext, ticket: string, text: string): Disposer;
+  grantAlert(run: RunContext, ownerId: string, text: string): Disposer;
   isReply(run: RunContext, chatKey: string, text: string, payload?: unknown): boolean;
   replyId(id: string, chatKey: string, text: string): boolean;
   bindSignal(run: RunContext, signal: AbortSignal): Disposer;
@@ -84,20 +101,51 @@ export interface StorageService {
     patch: { text?: string; metadata?: Record<string, unknown> },
   ): StoredMessage;
   messages(chatKey: string): StoredMessage[];
+  messageBySourceId?(chatKey: string, sourceId: string): StoredMessage | undefined;
+  messageExists?(chatKey: string, sourceId: string, self?: boolean): boolean;
+  lastMessageMeta?(chatKey: string): { localId: number; timestamp: number } | undefined;
+  chatKeys?(): string[];
+  /** Prompt history projection: excludes media metadata and supports bounded backward scans. */
+  historyTextMessages?(
+    chatKey: string,
+    query: { limit: number; beforeId?: number; includeUnread: boolean },
+  ): StoredMessage[];
+  recentMessagePage?(
+    chatKey: string,
+    query: { limit: number; beforeId?: number; includeSelf: boolean },
+  ): StoredMessage[];
+  message?(chatKey: string, localId: number): StoredMessage | undefined;
+  lastMessageId?(chatKey: string): number;
   recent(chatKey: string, limit: number, since: number, senderId?: string): StoredMessage[];
   messagesAfter(chatKey: string, afterLocalId: number, limit: number): StoredMessage[];
+  /** Lightweight projections: no image blobs, OCR or expanded context enters memory maintenance. */
+  messageText?(chatKey: string, localId: number): StoredMessage | undefined;
+  textMessagesAfter?(chatKey: string, afterLocalId: number, limit: number): StoredMessage[];
+  recentSenders?(chatKey: string, limit: number, since: number): string[];
   hasSender(chatKey: string, senderId: string): boolean;
   unread(chatKey: string): StoredMessage[];
   markRead(chatKey: string, ids: number[], read?: boolean): void;
   chats(): ChatSummary[];
   archive(archive: Archive): void;
   archives(chatKey?: string): Archive[];
+  archiveById?(id: string): Archive | undefined;
+  recentArchiveFailures?(
+    limit: number,
+  ): Pick<Archive, 'id' | 'mode' | 'endedAt' | 'status' | 'reason' | 'stopReason'>[];
+  /** Indexed accounting only; exclude chat text, legacy payloads and trace bodies. */
+  archiveUsageRows?(since: number, until?: number): Pick<Archive, 'startedAt' | 'usage'>[];
+  archiveStatRows?(
+    keys: string[],
+    page: number,
+    pageSize: number,
+  ): Pick<Archive, 'id' | 'startedAt' | 'endedAt' | 'sent' | 'reason' | 'trace' | 'usage'>[];
   memory(chatKey: string): string;
   setMemory(chatKey: string, content: string): void;
   state(namespace: string, key: string): unknown;
   setState(namespace: string, key: string, value: unknown): void;
 }
 export const storageService = service<StorageService>('harness.storage');
+export { findStoredMessage, visibleMessagePage } from './message-query.js';
 export interface TraceService {
   start(id: string, chatKey: string): void;
   record(
@@ -112,6 +160,21 @@ export interface TraceService {
 }
 export const traceService = service<TraceService>('harness.traces');
 export interface MediaService {
+  saveImage(
+    chatKey: string,
+    image: { bytes: Uint8Array; mime: string },
+    source: import('@qq-harness/contracts').ImageAssetSource,
+    signal?: AbortSignal,
+  ): Promise<import('@qq-harness/contracts').ImageAsset>;
+  imageAssets(
+    chatKey: string,
+    options?: { kind?: import('@qq-harness/contracts').ImageAssetKind; limit?: number },
+  ): import('@qq-harness/contracts').ImageAsset[];
+  assetImage(
+    chatKey: string,
+    assetId: string,
+    signal?: AbortSignal,
+  ): Promise<{ bytes: Uint8Array; mime: string; assetId: string }>;
   refresh(
     chatKey: string,
     localId: number,
@@ -129,11 +192,11 @@ export interface MediaService {
     localId: number,
     index: number,
     signal?: AbortSignal,
-  ): Promise<{ bytes: Uint8Array; mime: string }>;
+  ): Promise<{ bytes: Uint8Array; mime: string; assetId?: string }>;
   fetchImage(
     reference: string,
     signal?: AbortSignal,
-    options?: { browseLocked?: boolean; maxBytes?: number },
+    options?: { browseLocked?: boolean; maxBytes?: number; refresh?: boolean },
   ): Promise<{ bytes: Uint8Array; mime: string }>;
 }
 export const mediaService = service<MediaService>('harness.media');
@@ -186,6 +249,9 @@ export interface MemoryRepository {
   control(): unknown;
   saveControl(value: unknown): void;
   records(): MemoryRecord[];
+  expiredRecords?(now: number, limit: number): MemoryRecord[];
+  recordedPeople?(chatKey: string): string[];
+  factHeads?(): { factId: string; version: number; deleted: boolean }[];
   candidates(chatKey: string, personIds: string[]): MemoryRecord[];
   record(id: string): MemoryRecord | undefined;
   saveRecord(record: MemoryRecord, expectedRevision?: number): MemoryRecord;
@@ -195,7 +261,7 @@ export interface MemoryRepository {
   noteHistory(id: string): ScratchpadNote[];
   saveNote(note: ScratchpadNote, expectedRevision?: number): ScratchpadNote;
   deleteNote(id: string): void;
-  expireNotes(now: number): number;
+  expireNotes(now: number, limit?: number): number;
   cursor(chatKey: string): number;
   setCursor(chatKey: string, localId: number): void;
   indexEvents(after: number, limit: number): MemoryIndexEvent[];
@@ -371,6 +437,12 @@ export interface OutboundResult {
   failedParts?: { index: number; text: string; error: string }[];
 }
 export interface OutboundService {
+  rateLimitStatus?(chatKey: string): {
+    limited: boolean;
+    used: number;
+    remaining: number;
+    retryAt: number;
+  };
   openReplyBudget?(
     run: RunContext,
     limit: number,
@@ -481,6 +553,40 @@ export interface ModelOptions {
   overrides?: Partial<HarnessConfig['model']>;
   thinkingMode?: 'off' | 'auto' | 'on';
   context?: Record<string, unknown>;
+  /** Pure wire/schema checks only. Evidence and business rules remain with the caller. */
+  validateResponse?: (result: ModelResponse) => ModelResponseIssue | undefined;
+  /** Called for every charged HTTP response, including responses rejected before fallback. */
+  onUsage?: (report: ModelUsageReport) => void;
+  /** Shared across rounds; built-in HTTP adapters debit this before requests/after responses. */
+  budget?: { remainingAttempts: number; remainingOutputTokens: number };
+  /** Opt-in, shared across eligible rounds; spend at most one extra attempt on truncation. */
+  truncationRetry?: { maxTokens: number; available: boolean };
+  /** Per-task circuit only: a rejected protocol candidate is retried in the next task, not the next round. */
+  recovery?: { rejectedCandidates: Set<string> };
+}
+export type ModelResponseIssue =
+  | 'invalid_json'
+  | 'invalid_tool_arguments'
+  | 'unexpected_tool'
+  | 'missing_tool_calls'
+  | 'truncated_output'
+  | 'tool_call_budget';
+export interface ModelUsageReport {
+  usage: ModelResponse['usage'];
+  billing?: ModelResponse['billing'];
+  extraUsage?: ModelResponse['extraUsage'];
+}
+export class ModelProtocolError extends Error {
+  constructor(readonly issue: ModelResponseIssue) {
+    super('模型工具协议无效：' + issue);
+    this.name = 'ModelProtocolError';
+  }
+}
+export class ModelBudgetError extends Error {
+  constructor() {
+    super('模型调用或输出预算已用完，本批未提交');
+    this.name = 'ModelBudgetError';
+  }
 }
 export interface ModelMiddleware {
   request(input: ModelRequest): Promise<ModelRequest>;
@@ -503,7 +609,10 @@ export interface ModelService {
 }
 export const modelService = service<ModelService>('harness.model');
 // 只有提供 model.http.headers 扩展点的模型适配器才能声明此能力。
-export const modelHttpService = service<{ ready: true }>('harness.model.http');
+export const modelHttpService = service<{
+  ready: true;
+  test(api: HarnessConfig['model'] & { proxyUrl?: string }, signal: AbortSignal): Promise<ModelResponse>;
+}>('harness.model.http');
 export interface ToolContext {
   stopRequested?: boolean;
   run: RunContext;
@@ -546,6 +655,7 @@ export interface ToolPolicy {
 }
 export const toolPolicy = service<ToolPolicy>('harness.tools.policy');
 export interface ConversationService {
+  rateLimitSnapshot?(chatKey: string): ChatRateLimitSnapshot;
   force(chatKey: string, text?: string, signal?: AbortSignal): string;
   queue(): {
     id: string;
@@ -562,6 +672,7 @@ export interface ConversationService {
 export const conversationService = service<ConversationService>('harness.conversation');
 export interface HttpService {
   register(prefix: string, handler: (request: Request) => Response | Promise<Response>): Disposer;
+  registerWebhook(prefix: string, handler: (request: Request) => Response | Promise<Response>): Disposer;
 }
 export const httpService = service<HttpService>('harness.http');
 export interface Reminder {

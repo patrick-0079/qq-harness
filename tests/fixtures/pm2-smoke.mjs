@@ -1,5 +1,6 @@
 // 显式运行的本机 PM2 集成验收；仅使用独立 PM2_HOME 与假 HTTP 后端。
 import fs from 'node:fs';
+import { constants, setPriority } from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import assert from 'node:assert/strict';
@@ -28,6 +29,9 @@ fs.writeFileSync(
   path.join(appRoot, 'dist/server/main.mjs'),
   `
 import http from 'node:http';
+import { constants, getPriority } from 'node:os';
+if (process.platform === 'win32' && getPriority(process.pid) !== constants.priority.PRIORITY_HIGH)
+  throw new Error('PM2 启动的后端进程优先级应为 High');
 const server=http.createServer((req,res)=>{res.setHeader('content-type','application/json');
 if(req.headers.authorization!=='Bearer '+process.env.HARNESS_TOKEN){res.writeHead(401);return res.end('{}');}
 res.end(JSON.stringify(req.url==='/api/health'?{ok:true}:req.url==='/api/status'?{demo:false,adapter:{kind:'fixture',connected:false},plugins:[],runs:[]}:{phase:'ready',owned:false,pid:null}));});
@@ -62,6 +66,8 @@ fs.writeFileSync(
     ],
   })};`,
 );
+// 复现 Windows 登录任务以 BelowNormal 启动 PM2 的环境。
+if (process.platform === 'win32') setPriority(process.pid, constants.priority.PRIORITY_BELOW_NORMAL);
 // Windows 版 PM2 忽略 PM2_HOME 的默认管道命名。使用进程内 daemon，
 // 并显式替换三条管道；不允许任何测试连接默认 rpc.sock/pub.sock。
 const api = resolvePm2();

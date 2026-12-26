@@ -1,5 +1,11 @@
 import { upgradeChatBehavior } from './config-upgrade.js';
 import { z } from 'zod';
+import {
+  chatImageGenerationSchema,
+  imageGenerationSettingsSchema,
+  type PublicImageGenerationSettings,
+} from './image-generation.js';
+export * from './image-generation.js';
 import { presenceSchema, operationsSettingsSchema } from './operations.js';
 export * from './operations.js';
 import { memoryScheduleSchema, memoryScheduleOverrideSchema } from './memory.js';
@@ -26,6 +32,8 @@ export type { MemoryDraft, MemorySchedule, MemoryConsolidationStatus, MemoryStag
 export * from './qq-portable.js';
 export * from './containers.js';
 export { snowlumaSettingsSchema } from './snowluma.js';
+export { processRecoverySettingsSchema } from './process-recovery.js';
+export type { ProcessRecoveryStatus, ProcessRecoverySettings } from './process-recovery.js';
 export {
   memoryScopeSchema,
   memoryTierSchema,
@@ -107,6 +115,7 @@ export const chatSettingsSchema = z.preprocess(
   z.object({
     behavior: behaviorSchema.default(() => behaviorSchema.parse({})),
     tools: toolSettingsSchema.default(() => toolSettingsSchema.parse({})),
+    imageGeneration: chatImageGenerationSchema.default(() => chatImageGenerationSchema.parse({})),
     legacySession: z.record(z.string(), z.unknown()).default({}),
     online: z.boolean().default(true),
     trigger: z.enum(['mention', 'all', 'keyword']).default('mention'),
@@ -126,13 +135,16 @@ export const chatSettingsSchema = z.preprocess(
       })
       .default(() => ({ personaId: '', promptId: '', rules: '' })),
     modelSelection: modelSelectionSchema.default(() => modelSelectionSchema.parse({})),
+    memoryMentionRecall: z.boolean().default(false),
     memoryModel: z
       .object({
         useChatModel: z.boolean().default(true),
         providerId: z.string().default(''),
         model: z.string().default(''),
+        fallbackMode: z.enum(['inherit', 'override']).default('inherit'),
+        fallbacks: z.array(z.object({ providerId: z.string(), model: z.string().min(1) })).max(10).default([]),
       })
-      .default({ useChatModel: true, providerId: '', model: '' }),
+      .default({ useChatModel: true, providerId: '', model: '', fallbackMode: 'inherit', fallbacks: [] }),
     replyPolicy: replyPolicySchema.default(() => replyPolicySchema.parse({})),
     silencePolicy: z.enum(['enforce', 'record', 'off']).default('enforce'),
     commandMute: z
@@ -196,6 +208,7 @@ export const configSchema = z.object({
   providers: z.array(providerSchema).default([]),
   plugins: z.record(z.string(), z.boolean()).default({}),
   model: modelSettingsSchema.default(() => modelSettingsSchema.parse({})),
+  imageGeneration: imageGenerationSettingsSchema.default(() => imageGenerationSettingsSchema.parse({})),
   onebot: z
     .object({
       wsUrl: z.url().default('ws://127.0.0.1:3001'),
@@ -230,7 +243,8 @@ export const configSchema = z.object({
     })),
 });
 export type HarnessConfig = z.infer<typeof configSchema>;
-export interface PublicConfig extends Omit<HarnessConfig, 'model' | 'onebot' | 'providers'> {
+export interface PublicConfig extends Omit<HarnessConfig, 'model' | 'onebot' | 'providers' | 'imageGeneration'> {
+  imageGeneration: PublicImageGenerationSettings;
   providers: PublicProvider[];
   model: Omit<HarnessConfig['model'], 'apiKey'> & { hasApiKey: boolean };
   onebot: Omit<HarnessConfig['onebot'], 'accessToken' | 'httpAccessToken'> & {
@@ -256,6 +270,7 @@ export interface Archive {
   status: string;
   sent: number;
   reason?: string;
+  stopReason?: 'reply_limit' | 'memory_evidence';
   trace: { type: string; text: string; timestamp: number }[];
   usage: {
     input: number;

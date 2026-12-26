@@ -3,15 +3,7 @@ import { NavLink, useLocation } from 'react-router-dom';
 import { Popover, Tooltip } from 'antd';
 import { Action, Icon, Slot, type PageContribution } from '@qq-harness/client-sdk';
 type Page = { owner: string; value: PageContribution };
-function NavigationItem({
-  page,
-  children,
-  collapsed,
-}: {
-  page: Page;
-  children: Page[];
-  collapsed: boolean;
-}) {
+function NavigationItem({ page, children, collapsed }: { page: Page; children: Page[]; collapsed: boolean }) {
   const { pathname } = useLocation(),
     [open, setOpen] = useState(false);
   const flyout = useRef<HTMLDivElement>(null),
@@ -108,7 +100,7 @@ export function Sidebar({
 }: {
   pages: Page[];
   collapsed: boolean;
-  onCollapse: () => void;
+  onCollapse?: () => void;
   connection: string;
 }) {
   const visible = pages.filter((p) => !p.value.hidden);
@@ -123,10 +115,7 @@ export function Sidebar({
       <div className="sidebar-caption">工作台</div>
       <nav className="sidebar-navigation" aria-label="主菜单">
         {visible
-          .filter(
-            (p) =>
-              !p.value.parentId || !visible.some((parent) => parent.value.id === p.value.parentId),
-          )
+          .filter((p) => !p.value.parentId || !visible.some((parent) => parent.value.id === p.value.parentId))
           .map((p) => (
             <NavigationItem
               key={p.owner + '/' + p.value.id}
@@ -142,27 +131,29 @@ export function Sidebar({
           <i data-connected={connection === '已连接'} />
           <span>{connection}</span>
         </div>
-        <Action
-          className="nav-collapse sidebar-collapse"
-          aria-label={collapsed ? '展开侧栏' : '收起侧栏'}
-          onClick={onCollapse}
-          title={collapsed ? '展开侧栏' : '收起侧栏'}
-        >
-          <svg
-            viewBox="0 0 24 24"
-            width="16"
-            height="16"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.7"
-            aria-hidden="true"
+        {onCollapse && (
+          <Action
+            className="nav-collapse sidebar-collapse"
+            aria-label={collapsed ? '展开侧栏' : '收起侧栏'}
+            onClick={onCollapse}
+            title={collapsed ? '展开侧栏' : '收起侧栏'}
           >
-            <rect x="3" y="4" width="18" height="16" rx="2" />
-            <path d="M9 4v16" />
-            <path d={collapsed ? 'm13 9 3 3-3 3' : 'm16 9-3 3 3 3'} />
-          </svg>
-          <span>收起导航</span>
-        </Action>
+            <svg
+              viewBox="0 0 24 24"
+              width="16"
+              height="16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.7"
+              aria-hidden="true"
+            >
+              <rect x="3" y="4" width="18" height="16" rx="2" />
+              <path d="M9 4v16" />
+              <path d={collapsed ? 'm13 9 3 3-3 3' : 'm16 9-3 3 3 3'} />
+            </svg>
+            <span>收起导航</span>
+          </Action>
+        )}
       </div>
     </aside>
   );

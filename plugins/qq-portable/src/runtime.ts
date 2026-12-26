@@ -8,6 +8,7 @@ import {
   type QqPortableStatus,
 } from '@qq-harness/contracts';
 import type { PluginContext } from '@qq-harness/plugin-sdk';
+import { ProcessRecovery } from '@qq-harness/plugin-sdk';
 import type { StorageService } from '@qq-harness/domain';
 import { lockDirectory } from '@qq-harness/files';
 import { inside, windowsQqProcess, type QqProcessDriver } from './process.js';
@@ -19,6 +20,7 @@ export interface QqPortableOptions {
   lockRoot?: string;
   driver?: QqProcessDriver;
   startupGraceMs?: number;
+  beforeAutoStart?: (signal: AbortSignal) => Promise<void>;
 }
 
 function installation(settings: QqPortableSettings) {
@@ -53,6 +55,7 @@ export class QqPortableRuntime {
   private disposed = false;
   private phase: QqPortableStatus['phase'] = 'unconfigured';
   private message = '';
+  private recovery: ProcessRecovery;
   constructor(
     private ctx: PluginContext,
     private storage: StorageService,
@@ -65,23 +68,43 @@ export class QqPortableRuntime {
       },
     );
     this.driver = options.driver ?? windowsQqProcess;
+    this.recovery = new ProcessRecovery({
+      policy: () => this.settings,
+      enabled: () => !ctx.signal.aborted && options.allowLaunch === true && this.driver.supported,
+      launch: async () => {
+        if ((await this.status()).phase === 'external') return;
+        await options.beforeAutoStart?.(ctx.signal);
+        if (ctx.signal.aborted || this.recovery.status().suspended) return;
+        if (!this.settings.autoStart && !this.settings.autoRestart) return;
+        return this.start(true);
+      },
+      healthy: async () => Boolean(this.child && this.child.exitCode === null && this.phase === 'running'),
+      stop: () => this.stop(false),
+      saved: storage.state('qq-portable', 'recovery'),
+      persist: (state) => storage.setState('qq-portable', 'recovery', state),
+      changed: () => this.changed(),
+    });
+    queueMicrotask(() => this.recovery.activate());
   }
   getSettings() {
     return structuredClone(this.settings);
   }
   configure(patch: unknown) {
     this.ctx.assertActive();
-    if (this.child || this.starting || this.stopping) throw new Error('请先停止便携 QQ，再修改目录');
     // Zod 的带 default 字段经 partial 后仍可能填默认值；先合并显式字段，避免清空未提交的目录。
     const next = qqPortableSettingsSchema
       .strict()
       .parse({ ...this.settings, ...z.record(z.string(), z.unknown()).parse(patch) });
+    if ((this.child || this.starting || this.stopping) &&
+        (next.directory !== this.settings.directory || next.dataDirectory !== this.settings.dataDirectory))
+      throw new Error('请先停止便携 QQ，再修改目录');
     for (const value of [next.directory, next.dataDirectory])
       if (value && !path.isAbsolute(value)) throw new Error('便携 QQ 目录必须为绝对路径');
     this.storage.setState('qq-portable', 'settings', next);
     this.settings = next;
     this.message = '';
-    this.phase = 'unconfigured';
+    if (!this.child) this.phase = 'unconfigured';
+    this.recovery.configure();
     this.changed();
     return this.getSettings();
   }
@@ -114,11 +137,14 @@ export class QqPortableRuntime {
       owned: Boolean(this.child),
       pid: this.child?.pid ?? external,
       allowLaunch: this.options.allowLaunch === true && this.driver.supported,
+      recovery: this.recovery.status(),
       message: external ? '检测到外部便携 QQ；本插件不会接管或停止它' : this.message,
     };
   }
-  start(): Promise<QqPortableStatus> {
+  start(automatic = false): Promise<QqPortableStatus> {
     if (this.starting) return this.starting;
+    if (!automatic) this.recovery.manualStart();
+    this.recovery.attempting();
     const epoch = ++this.epoch;
     const active = () => {
       this.ctx.assertActive();
@@ -127,7 +153,7 @@ export class QqPortableRuntime {
     const operation = (async () => {
       active();
       if (this.stopping) throw new Error('便携 QQ 正在停止');
-      if (this.child) return this.status();
+      if (this.child) { this.recovery.started(); return this.status(); }
       if (!this.options.allowLaunch) throw new Error('演示模式不启动真实 QQ');
       if (!this.driver.supported) throw new Error('便携 QQ 仅支持 Windows');
       const info = installation(this.settings);
@@ -162,6 +188,7 @@ export class QqPortableRuntime {
         this.release?.();
         this.release = undefined;
         if (this.phase !== 'failed') this.phase = 'ready';
+        this.recovery.exited();
         this.changed();
       };
       child.once('exit', (code, signal) => {
@@ -204,6 +231,7 @@ export class QqPortableRuntime {
       }
       active();
       if (this.child === child) this.phase = 'running';
+      this.recovery.started();
       this.changed();
       return this.status();
     })().catch((error) => {
@@ -214,6 +242,7 @@ export class QqPortableRuntime {
       if (!this.disposed && epoch === this.epoch) {
         this.phase = 'failed';
         this.message = String(error.message ?? error);
+        this.recovery.failed();
         this.changed();
       }
       throw error;
@@ -226,7 +255,8 @@ export class QqPortableRuntime {
       .catch(() => {});
     return operation;
   }
-  stop(): Promise<void> {
+  stop(manual = true): Promise<void> {
+    if (manual) this.recovery.suspend();
     if (this.stopping) return this.stopping;
     ++this.epoch;
     const operation = (async () => {
@@ -264,7 +294,8 @@ export class QqPortableRuntime {
     return operation;
   }
   async dispose() {
+    this.recovery.dispose();
     this.disposed = true;
-    await this.stop();
+    await this.stop(false);
   }
 }

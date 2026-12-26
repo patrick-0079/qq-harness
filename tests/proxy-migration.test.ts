@@ -17,6 +17,7 @@ afterEach(async () => {
 });
 async function proxy() {
   const requests: { url: string; headers: http.IncomingHttpHeaders; body: string }[] = [];
+  const tunnels: string[] = [];
   const server = http.createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk);
@@ -29,6 +30,10 @@ async function proxy() {
       res.end('{"ok":true}');
     }
   });
+  server.on('connect', (req, socket) => {
+    tunnels.push(req.url!);
+    socket.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n');
+  });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   cleanup.push(
     () =>
@@ -40,6 +45,7 @@ async function proxy() {
   const port = (server.address() as { port: number }).port;
   return {
     requests,
+    tunnels,
     port,
     settings: {
       url: 'http://127.0.0.1:' + port,
@@ -81,6 +87,19 @@ test('可信配置接口通过代理保留POST；fallback只在未连接时重�
   expect(await response.json()).toEqual({ ok: true });
   expect(f.requests).toHaveLength(1);
   expect(f.requests[0]?.body).toBe('{"messages":["fixture"]}');
+});
+test('渠道专用代理使用目标主机名建立 HTTPS 隧道', async () => {
+  const f = await proxy();
+  const lookup = vi.spyOn(dns, 'lookup').mockRejectedValue(new Error('本机无需解析目标主机'));
+  await expect(
+    configuredFetch(
+      'https://fixture.invalid/v1/responses',
+      { signal: AbortSignal.timeout(2000) },
+      { ...f.settings, resolveThroughProxy: true },
+    ),
+  ).rejects.toMatchObject({ code: 'ERR_PROXY_TUNNEL' });
+  expect(lookup).not.toHaveBeenCalled();
+  expect(f.tunnels).toEqual(['fixture.invalid:443']);
 });
 test('旧代理包只提供每实例代理配置；不改全局Agent，停用后恢复直连配置', async () => {
   const source = fileURLToPath(new URL('../../backup/source/plugins/net-proxy/', import.meta.url));

@@ -62,6 +62,11 @@ export function fileMemoryRepository(dataDir: string): MemoryRepository {
         draft.agent = structuredClone(value);
       }),
     records: () => Object.values(state.records).map((value) => structuredClone(value)),
+    expiredRecords: (now, limit) => Object.values(state.records).filter(record => record.status === 'active'
+      && record.tier !== 'long' && record.document?.role !== 'persona'
+      && record.expiresAt !== null && record.expiresAt <= now)
+      .sort((a, b) => a.expiresAt! - b.expiresAt! || a.id.localeCompare(b.id))
+      .slice(0, Math.max(1, Math.min(100, limit))).map(record => structuredClone(record)),
     candidates: (chatKey, personIds) => {
       const people = new Set(personIds);
       return Object.values(state.records)
@@ -130,15 +135,14 @@ export function fileMemoryRepository(dataDir: string): MemoryRepository {
         }
       });
     },
-    expireNotes: (now) => {
+    expireNotes: (now, limit = 100) => {
       const ids = Object.values(state.notes)
         .filter(
           (note) =>
             note.expiresAt <= now &&
-            note.consolidatedAt !== undefined &&
             (!note.status || note.status === 'active'),
         )
-        .map((note) => note.id);
+        .slice(0, Math.max(1, Math.min(100, limit))).map((note) => note.id);
       if (ids.length)
         commit((draft) => {
           for (const id of ids) {

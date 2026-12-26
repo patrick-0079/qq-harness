@@ -139,7 +139,7 @@ try {
     .map((m) => m.id);
   record(
     '人工联调仅产生指定会话的消息',
-    storage.chats().every((c) => allowedChats.includes(c.chatKey)),
+    storage.chats().every((c) => allowedChats.some((key) => key === c.chatKey)),
     {
       privateSent: controllerMessageIds.length,
       groupSent: storage.messages(allowedChats[1]!).filter((m) => m.self).length,

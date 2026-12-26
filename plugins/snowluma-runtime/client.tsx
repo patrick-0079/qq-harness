@@ -1,4 +1,4 @@
-import { Action } from '@qq-harness/client-sdk';
+import { Action, RecoverySettings } from '@qq-harness/client-sdk';
 import { Toggle } from '@qq-harness/client-sdk';
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
@@ -207,13 +207,12 @@ function SnowlumaPage() {
             placeholder="留空优先用包内 node.exe，否则使用服务端 Node"
           />
         </label>
-        <label className="toggle-row">
-          随插件启用自动启动
-          <Toggle
-            checked={draft.autoStart}
-            onChange={(event) => change({ ...draft, autoStart: event.target.checked })}
-          />
-        </label>
+        <RecoverySettings
+          value={draft}
+          status={current?.recovery}
+          autoStartLabel="随插件启用自动启动"
+          onChange={(patch) => change({ ...draft, ...patch })}
+        />
         <label className="toggle-row">
           我已阅读并同意所安装 SnowLuma 版本的 EULA
           <Toggle
@@ -229,10 +228,76 @@ function SnowlumaPage() {
           />
         </label>
         <p className="muted">
-          协议在 SnowLuma 安装包或其 WebUI 中查看。包目录与 runtime.json
-          仅作只读探测；该插件不安装、下载或改写 SnowLuma。
+          协议在 SnowLuma 安装包或其 WebUI 中查看。包目录与 runtime.json 仅作只读探测；仅在主动安装下方 #sl
+          兼容补丁时备份并修改入口文件。
         </p>
-        <Action className="primary" disabled={busy || current?.owned}>
+        <fieldset className="snowluma-command-settings">
+          <legend>#sl 指令响应（全局）</legend>
+          <label className="toggle-row">
+            启用 #sl 指令响应
+            <Toggle
+              checked={draft.statusCommand.enabled}
+              onChange={(event) =>
+                change({
+                  ...draft,
+                  statusCommand: {
+                    ...draft.statusCommand,
+                    enabled: event.target.checked,
+                  },
+                })
+              }
+            />
+          </label>
+          <label>
+            #sl 响应文案
+            <textarea
+              rows={5}
+              maxLength={8000}
+              required
+              value={draft.statusCommand.text}
+              onChange={(event) =>
+                change({
+                  ...draft,
+                  statusCommand: {
+                    ...draft.statusCommand,
+                    text: event.target.value,
+                  },
+                })
+              }
+            />
+          </label>
+          <p className="muted">
+            所有获准群聊和私聊共用，关闭后不回复此指令。支持 {'{uptime}'} 显示运行时长； 同一会话保留 5
+            秒冷却，响应遵循系统在线状态与发送限流。保存设置后立即生效。
+          </p>
+          <p className="muted">
+            {current?.statusCommandPatched
+              ? '已安装 #sl 兼容补丁。首次安装后请重启 SnowLuma，使原生回复交由 Harness 处理。'
+              : '首次使用需安装 #sl 兼容补丁并重启 SnowLuma，才能替换原生回复。安装前会自动备份入口文件。'}
+          </p>
+          <Action
+            type="button"
+            disabled={
+              busy ||
+              !current?.allowLaunch ||
+              !draft.directory ||
+              current?.owned ||
+              current?.statusCommandPatched
+            }
+            onClick={() =>
+              void run(async () => {
+                await save();
+                await host.api.request('/api/snowluma/status-command/install', { method: 'POST' });
+              }, '#sl 兼容补丁已安装，请重启 SnowLuma；之后修改开关和文案无需重启')
+            }
+          >
+            安装 #sl 兼容补丁
+          </Action>
+          {current?.owned && !current.statusCommandPatched && (
+            <p className="muted">请先停止 SnowLuma，再安装兼容补丁并重新启动。</p>
+          )}
+        </fieldset>
+        <Action className="primary" disabled={busy}>
           保存 SnowLuma 设置
         </Action>
       </form>

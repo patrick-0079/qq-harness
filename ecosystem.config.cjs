@@ -1,5 +1,11 @@
 const path = require('node:path');
 const root = __dirname;
+const fs = require('node:fs');
+const launchFile = path.join(root, 'var/production/launch.json');
+const memoryMiB = fs.existsSync(launchFile)
+  ? (JSON.parse(fs.readFileSync(launchFile, 'utf8').replace(/^\uFEFF/, '')).pm2MaxMemoryMiB ?? 1024) : 1024;
+if (!Number.isInteger(memoryMiB) || memoryMiB < 0 || memoryMiB > 32768)
+  throw new Error('pm2MaxMemoryMiB 必须为 0–32768 的整数');
 
 module.exports = {
   apps: [
@@ -15,7 +21,9 @@ module.exports = {
       min_uptime: '10s',
       max_restarts: 10,
       restart_delay: 3000,
-      max_memory_restart: '1G',
+      // PM2 7 compares even a zero threshold. An unreachable numeric cap also replaces
+      // an existing saved cap when the user selects off and restarts from this config.
+      max_memory_restart: memoryMiB === 0 ? Number.MAX_SAFE_INTEGER : `${memoryMiB}M`,
       wait_ready: true,
       listen_timeout: 30000,
       shutdown_with_message: true,

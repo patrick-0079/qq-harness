@@ -11,6 +11,7 @@ import {
   Slot,
   DesignProvider,
   useHostVersion,
+  createQueryEventInvalidator,
   type ClientPlugin,
 } from '@qq-harness/client-sdk';
 import type { PluginDto } from '@qq-harness/contracts';
@@ -36,6 +37,16 @@ const host = new ClientHost(async (plugin) => {
 function Shell() {
   const location = useLocation();
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('qqh-nav-collapsed') === '1');
+  const [narrow, setNarrow] = useState(() => matchMedia('(max-width: 600px)').matches);
+  useEffect(() => {
+    const media = matchMedia('(max-width: 600px)');
+    const update = () => setNarrow(media.matches);
+    update();
+    media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
+  }, []);
+  // Small windows use icon navigation without overwriting the desktop choice.
+  const navigationCollapsed = narrow || collapsed;
   useHostVersion();
   const [connection, setConnection] = useState('连接中');
   const [error, setError] = useState('');
@@ -44,10 +55,16 @@ function Shell() {
   useEffect(() => {
     const abort = new AbortController();
     let refresh: ReturnType<typeof setTimeout> | undefined;
-    let invalidate: ReturnType<typeof setTimeout> | undefined;
+    const invalidator = createQueryEventInvalidator(host.queries);
     let syncing = false;
+    let syncPending = false;
     const sync = async () => {
-      if (syncing) return;
+      if (abort.signal.aborted) return;
+      if (syncing) {
+        syncPending = true;
+        return;
+      }
+      syncPending = false;
       syncing = true;
       try {
         const snapshot = await host.api.request<{ plugins: PluginDto[] }>('/api/plugins', {
@@ -66,39 +83,44 @@ function Shell() {
         }
       } finally {
         syncing = false;
+        // A change may have arrived after the server took the snapshot.
+        if (syncPending && !abort.signal.aborted) {
+          clearTimeout(refresh);
+          void sync();
+        }
       }
     };
     void sync();
-    void host.api.events((type) => {
+    void host.api.events((type, payload) => {
       if (type === 'plugins.changed' || type === 'hello') {
         clearTimeout(refresh);
         refresh = setTimeout(() => {
           void sync();
         }, 50);
       }
-      if (!['heartbeat', 'log', 'run.trace'].includes(type) && !invalidate)
-        invalidate = setTimeout(() => {
-          invalidate = undefined;
-          void host.queries.invalidateQueries({}, { cancelRefetch: false });
-        }, 250);
+      invalidator.event(type, payload);
     }, abort.signal);
     return () => {
       abort.abort();
       clearTimeout(refresh);
-      clearTimeout(invalidate);
+      invalidator.dispose();
     };
   }, [restart]);
   const pages = host.listPages();
   return (
-    <div className={`shell console-shell ${collapsed ? 'nav-collapsed' : ''}`}>
+    <div className={`shell console-shell ${navigationCollapsed ? 'nav-collapsed' : ''}`}>
       <Sidebar
         pages={pages}
-        collapsed={collapsed}
+        collapsed={navigationCollapsed}
         connection={connection}
-        onCollapse={() => {
-          setCollapsed(!collapsed);
-          localStorage.setItem('qqh-nav-collapsed', collapsed ? '0' : '1');
-        }}
+        onCollapse={
+          narrow
+            ? undefined
+            : () => {
+                setCollapsed(!collapsed);
+                localStorage.setItem('qqh-nav-collapsed', collapsed ? '0' : '1');
+              }
+        }
       />
       <main className="console-main">
         <header className="console-header">

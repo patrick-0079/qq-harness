@@ -152,10 +152,6 @@ button:not(.ant-switch):not(.ant-btn):hover {
   padding: 5px 12px;
   box-shadow: none;
 }
-.ant-btn.run-select {
-  height: auto;
-  white-space: normal;
-}
 .ant-switch:hover {
   background: var(--accent);
 }
@@ -209,51 +205,6 @@ button:not(.ant-switch):not(.ant-btn):hover {
 }
 .readonly-persona {
   width: 100%;
-}
-.run-browser {
-  display: grid;
-  grid-template-columns: minmax(220px, 30%) minmax(0, 1fr);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  min-height: 560px;
-  overflow: hidden;
-}
-.run-list {
-  background: var(--surface);
-  overflow: auto;
-  max-height: 72vh;
-  border-right: 1px solid var(--line);
-}
-.run-list-item {
-  border-bottom: 1px solid var(--line);
-  padding: 4px;
-}
-.run-list-item.selected {
-  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
-  border-left: 3px solid var(--accent);
-}
-.run-select {
-  display: grid;
-  gap: 8px;
-  text-align: left;
-  padding: 12px !important;
-  width: 100%;
-  border: 0;
-  background: transparent;
-}
-.run-select code {
-  font-size: 11px;
-  overflow-wrap: anywhere;
-  color: var(--muted);
-}
-.run-select small {
-  color: var(--muted);
-}
-.run-detail-pane {
-  padding: 16px;
-  min-width: 0;
-  overflow: auto;
-  max-height: 72vh;
 }
 .run-detail-inline {
   display: grid;
@@ -349,21 +300,7 @@ button:not(.ant-switch):not(.ant-btn):hover {
   overflow-wrap: anywhere;
 }
 @media (max-width: 1050px) {
-  .run-browser {
-    grid-template-columns: 220px minmax(0, 1fr);
-  }
   .page {
     padding: 14px;
-  }
-}
-@media (max-width: 760px) {
-  .run-browser {
-    grid-template-columns: 1fr;
-  }
-  .run-list {
-    max-height: 240px;
-  }
-  .run-detail-pane {
-    max-height: none;
   }
 }

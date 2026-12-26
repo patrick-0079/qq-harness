@@ -168,7 +168,12 @@ test('双源搜图、Pixiv 标签学习与去重保留，改自己头像受预�
       true,
     );
     expect(await call('edit_image', { messageId: 'foreign' })).toHaveProperty('isError', true);
+    const fullHistory = vi.spyOn(storage, 'messages').mockImplementation(() => {
+      throw Error('Image reference must use indexed lookup');
+    });
     const preview = await call('edit_image', { messageId: 'image-message' });
+    expect(fullHistory).not.toHaveBeenCalled();
+    fullHistory.mockRestore();
     expect(preview.token).toBeDefined();
     cfg.patch({ defaults: { legacySession: { skills: { 'image-studio': { allowAvatar: false } } } } });
     expect(await call('set_qq_avatar', { token: preview.token })).toHaveProperty('isError', true);

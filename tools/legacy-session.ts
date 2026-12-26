@@ -25,7 +25,7 @@ export function convertLegacySession(effective:Record<string,any>,global:Record<
   maxRounds:api.maxRounds??12,
   runTimeoutMs:session.run?.timeoutMs===0?0:(session.run?.timeoutMs??600000),
   silencePolicy:session.run?.disposition??'enforce',commandMute:session.commandMute??{enabled:true,command:'/安静',durationMin:30},
-  memoryModel:{useChatModel:session.memory?.useChatModel!==false,providerId:session.memory?.provider??'',model:session.memory?.model??''},
+  memoryModel:{useChatModel:session.memory?.useChatModel!==false,providerId:session.memory?.provider??'',model:session.memory?.model??'',fallbackMode:'inherit',fallbacks:[]},
   modelSelection:modelSelectionSchema.parse({providerId,model:api.model||global.api?.model||'',fallbacks:(api.fallbackModels??[]).map((v:Record<string,any>)=>({providerId:v.provider||providerId,model:v.model})),timeoutMs:api.timeoutMs,temperature:api.temperature,thinkingMode:api.thinkingMode,thinkingEffort:api.thinkingEffort==='off'?'':api.thinkingEffort,thinkingBudget:api.thinkingBudget}),
  };
 }

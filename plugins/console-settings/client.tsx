@@ -1,4 +1,4 @@
-import { Action } from '@qq-harness/client-sdk';
+import { Action, ModelPicker, ModelConnectionTest } from '@qq-harness/client-sdk';
 import { useState, useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Navigate } from 'react-router-dom';
@@ -7,6 +7,46 @@ import type { PublicConfig } from '@qq-harness/contracts';
 import { InputNumber, Alert } from 'antd';
 import { CatalogManager } from './catalogs.js';
 import { SearchSettings } from './search.js';
+function FallbackModels({
+  value,
+  onChange,
+  label,
+}: {
+  value: PublicConfig['defaults']['modelSelection']['fallbacks'];
+  onChange: (value: PublicConfig['defaults']['modelSelection']['fallbacks']) => void;
+  label: string;
+}) {
+  const [text, setText] = useState(value.map((item) => `${item.providerId}|${item.model}`).join('\n'));
+  const [focused, setFocused] = useState(false);
+  useEffect(() => {
+    if (!focused) setText(value.map((item) => `${item.providerId}|${item.model}`).join('\n'));
+  }, [value, focused]);
+  return (
+    <label>
+      {label}
+      <textarea
+        value={text}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
+        onChange={(e) => {
+          setText(e.target.value);
+          onChange(
+            e.target.value
+              .split('\n')
+              .map((line) => line.trim())
+              .filter(Boolean)
+              .map((line) => {
+                const separator = line.indexOf('|');
+                return separator < 0
+                  ? { providerId: '', model: line }
+                  : { providerId: line.slice(0, separator).trim(), model: line.slice(separator + 1).trim() };
+              }),
+          );
+        }}
+      />
+    </label>
+  );
+}
 function GlobalForm({ section }: { section: 'runtime' | 'model' | 'access' }) {
   const host = useHost(),
     [draft, setDraft] = useState<PublicConfig>(),
@@ -44,7 +84,14 @@ function GlobalForm({ section }: { section: 'runtime' | 'model' | 'access' }) {
                   model: { timeoutMs: draft.model.timeoutMs },
                 }
               : section === 'model'
-                ? { model: { ...draft.model, ...(key ? { apiKey: key } : {}) } }
+                ? {
+                    model: { ...draft.model, ...(key ? { apiKey: key } : {}) },
+                    defaults: {
+                      modelSelection: draft.defaults.modelSelection,
+                      memoryModel: draft.defaults.memoryModel,
+                      memoryMentionRecall: draft.defaults.memoryMentionRecall,
+                    },
+                  }
                 : {
                     acceptAllSessions: draft.acceptAllSessions,
                     deniedChats: draft.deniedChats,
@@ -144,34 +191,177 @@ function GlobalForm({ section }: { section: 'runtime' | 'model' | 'access' }) {
           </>
         )}
         {section === 'model' && (
-          <div className="form-grid">
-            <label>
-              API Base URL
-              <input
-                value={draft.model.baseUrl}
-                onChange={(e) => patch({ model: { ...draft.model, baseUrl: e.target.value } })}
+          <div className="form-stack">
+            <h2>当前模型</h2>
+            <p className="muted">
+              选择已配置渠道中的模型，自动使用该渠道的地址和密钥。默认配置作用于尚未自定义的会话。
+            </p>
+            <div className="form-grid">
+              <ModelPicker
+                providers={data?.providers ?? []}
+                value={draft.defaults.modelSelection}
+                providerLabel="聊天模型渠道"
+                modelLabel="聊天模型"
+                defaultProviderLabel="使用手动接入配置"
+                defaultModel={draft.model.model}
+                onChange={(value) =>
+                  patch({
+                    defaults: {
+                      ...draft.defaults,
+                      modelSelection: { ...draft.defaults.modelSelection, ...value },
+                    },
+                  })
+                }
+              />
+            </div>
+            <ModelConnectionTest
+              value={draft.defaults.modelSelection}
+              useManual={!draft.defaults.modelSelection.providerId}
+              label="测试聊天模型连通性"
+            />
+            <FallbackModels
+              value={draft.defaults.modelSelection.fallbacks}
+              label="默认备用模型（按顺序，每行 渠道ID|模型ID；留空不使用备用）"
+              onChange={(fallbacks) =>
+                patch({
+                  defaults: {
+                    ...draft.defaults,
+                    modelSelection: { ...draft.defaults.modelSelection, fallbackMode: 'override', fallbacks },
+                  },
+                })
+              }
+            />
+            <h3>记忆整理模型</h3>
+            <label className="toggle-row">
+              跟随聊天模型
+              <Toggle
+                checked={draft.defaults.memoryModel.useChatModel}
+                onChange={(e) =>
+                  patch({
+                    defaults: {
+                      ...draft.defaults,
+                      memoryModel: {
+                        ...draft.defaults.memoryModel,
+                        useChatModel: e.target.checked,
+                      },
+                    },
+                  })
+                }
               />
             </label>
-            <label>
-              默认模型
-              <input
-                value={draft.model.model}
-                onChange={(e) => patch({ model: { ...draft.model, model: e.target.value } })}
+            {!draft.defaults.memoryModel.useChatModel ? (
+              <>
+                <div className="form-grid">
+                  <ModelPicker
+                    providers={data?.providers ?? []}
+                    value={draft.defaults.memoryModel}
+                    providerLabel="记忆整理渠道"
+                    modelLabel="记忆整理模型"
+                    defaultProviderId={draft.defaults.modelSelection.providerId}
+                    onChange={(value) =>
+                      patch({
+                        defaults: {
+                          ...draft.defaults,
+                          memoryModel: { ...draft.defaults.memoryModel, ...value },
+                        },
+                      })
+                    }
+                  />
+                </div>
+                <ModelConnectionTest
+                  disabled={!draft.defaults.memoryModel.model.trim()}
+                  useManual={
+                    !draft.defaults.memoryModel.providerId && !draft.defaults.modelSelection.providerId
+                  }
+                  value={{
+                    providerId:
+                      draft.defaults.memoryModel.providerId || draft.defaults.modelSelection.providerId,
+                    model: draft.defaults.memoryModel.model,
+                  }}
+                  label="测试记忆模型连通性"
+                />
+                <label>
+                  记忆备用模型来源
+                  <select
+                    value={draft.defaults.memoryModel.fallbackMode}
+                    onChange={(e) =>
+                      patch({
+                        defaults: {
+                          ...draft.defaults,
+                          memoryModel: {
+                            ...draft.defaults.memoryModel,
+                            fallbackMode: e.target.value as 'inherit' | 'override',
+                          },
+                        },
+                      })
+                    }
+                  >
+                    <option value="inherit">跟随聊天备用模型</option>
+                    <option value="override">单独设置（空列表表示禁用）</option>
+                  </select>
+                </label>
+                {draft.defaults.memoryModel.fallbackMode === 'override' && (
+                  <FallbackModels
+                    value={draft.defaults.memoryModel.fallbacks}
+                    label="记忆备用模型（按顺序，每行 渠道ID|模型ID）"
+                    onChange={(fallbacks) =>
+                      patch({
+                        defaults: {
+                          ...draft.defaults,
+                          memoryModel: {
+                            ...draft.defaults.memoryModel,
+                            fallbacks,
+                          },
+                        },
+                      })
+                    }
+                  />
+                )}
+              </>
+            ) : null}
+            <label className="toggle-row">
+              @机器人时附带发言者记忆
+              <Toggle
+                checked={draft.defaults.memoryMentionRecall}
+                onChange={(e) =>
+                  patch({ defaults: { ...draft.defaults, memoryMentionRecall: e.target.checked } })
+                }
               />
             </label>
-            <label>
-              API Key
-              <input
-                type="password"
-                autoComplete="new-password"
-                value={key}
-                placeholder={draft.model.hasApiKey ? '已配置，留空保留' : '尚未配置'}
-                onChange={(e) => {
-                  setKey(e.target.value);
-                  setDirty(true);
-                }}
-              />
-            </label>
+            <p className="muted">仅在真实 @机器人时读取触发者的个人与本群个人记忆；默认关闭以节省 token。</p>
+            <details>
+              <summary>手动接入（兼容已有配置）</summary>
+              <p className="muted">手动接入信息修改后需先保存，再测试连通性。</p>
+              <div className="form-grid">
+                <label>
+                  API Base URL
+                  <input
+                    value={draft.model.baseUrl}
+                    onChange={(e) => patch({ model: { ...draft.model, baseUrl: e.target.value } })}
+                  />
+                </label>
+                <label>
+                  默认模型
+                  <input
+                    value={draft.model.model}
+                    onChange={(e) => patch({ model: { ...draft.model, model: e.target.value } })}
+                  />
+                </label>
+                <label>
+                  API Key
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    value={key}
+                    placeholder={draft.model.hasApiKey ? '已配置，留空保留' : '尚未配置'}
+                    onChange={(e) => {
+                      setKey(e.target.value);
+                      setDirty(true);
+                    }}
+                  />
+                </label>
+              </div>
+            </details>
           </div>
         )}
         {section === 'access' && (

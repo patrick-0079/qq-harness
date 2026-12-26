@@ -37,8 +37,11 @@ test('所有页面移除内容区重复标题，615×524保留顶部标题与功
   await page.goto('/');
   await expect(page.getByRole('button', { name: /系统下线|系统上线/ })).toBeVisible();
   await page.goto('/chats?chat=group:10001');
-  await page.getByRole('button', { name: '收起会话列表', exact: true }).click();
-  await expect(page.getByRole('button', { name: '展开会话列表', exact: true })).toBeVisible();
+  await expect(page.locator('.chat-list')).toBeHidden();
+  await page.getByRole('button', { name: '切换会话', exact: true }).click();
+  await expect(page.locator('.chat-list')).toBeVisible();
+  await page.getByRole('button', { name: '返回当前会话', exact: true }).click();
+  await expect(page.locator('.chat-list')).toBeHidden();
   await page.screenshot({ path: 'test-results/no-page-title-chats-615.png' });
   await page.setViewportSize({ width: 1366, height: 768 });
   await page.screenshot({ path: 'test-results/no-page-title-chats-desktop.png' });

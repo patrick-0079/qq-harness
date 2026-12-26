@@ -36,6 +36,7 @@ const application = await createApplication({
   demo: !args.includes('--live'),
   token: process.env.HARNESS_TOKEN,
   concurrency: process.env.HARNESS_CONCURRENCY ? Number(process.env.HARNESS_CONCURRENCY) : undefined,
+  imageGeneration: { callbackBaseUrl: `http://127.0.0.1:${port}` },
   snowluma: { directory: process.env.HARNESS_SNOWLUMA_DIR },
   qqPortable: {
     directory: path.join(ephemeral ? dataDir : root, 'runtime', 'qq-portable'),

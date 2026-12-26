@@ -20,7 +20,7 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { parseSync } from 'rolldown/utils';
 import { stripMentions } from '../packages/extension-compat/src/prompt-bridge.js';
-import { htmlRendererService, traceService } from '@qq-harness/domain';
+import { traceService } from '@qq-harness/domain';
 import sharp from 'sharp';
 import { mockSnowluma } from './fixtures/snowluma.js';
 const cleanups: (() => unknown | Promise<unknown>)[] = [];
@@ -41,79 +41,74 @@ function fixture() {
   });
   return root;
 }
-test.each(['plugin', 'skill'])(
-  '迁移的 %s 声明类型后仍使用原有API，注册工具和能力不丢失',
-  async (type) => {
-    const root = fixture(),
-      oldRoot = path.join(root, 'old'),
-      source = path.join(oldRoot, type === 'skill' ? 'skills' : 'plugins', 'typed-legacy'),
-      preview = path.join(root, 'preview'),
-      target = path.join(root, 'extensions'),
-      dataDir = path.join(root, 'data');
-    fs.mkdirSync(source, { recursive: true });
-    fs.writeFileSync(
-      path.join(source, type + '.json'),
-      JSON.stringify({
-        id: 'typed-legacy',
-        name: '有类型的旧包',
-        settings: { value: '原值' },
-      }),
-    );
-    fs.writeFileSync(
-      path.join(source, 'index.js'),
-      `let api;
+test.each(['plugin', 'skill'])('迁移的 %s 声明类型后仍使用原有API，注册工具和能力不丢失', async (type) => {
+  const root = fixture(),
+    oldRoot = path.join(root, 'old'),
+    source = path.join(oldRoot, type === 'skill' ? 'skills' : 'plugins', 'typed-legacy'),
+    preview = path.join(root, 'preview'),
+    target = path.join(root, 'extensions'),
+    dataDir = path.join(root, 'data');
+  fs.mkdirSync(source, { recursive: true });
+  fs.writeFileSync(
+    path.join(source, type + '.json'),
+    JSON.stringify({
+      id: 'typed-legacy',
+      name: '有类型的旧包',
+      settings: { value: '原值' },
+    }),
+  );
+  fs.writeFileSync(
+    path.join(source, 'index.js'),
+    `let api;
     export function setup(a) {api=a; a.registerTool({id:'typed_probe', name:'类型回归', parameters:{type:'object',properties:{}},execute:async()=>({content:'可调用'})});}
     export const providers={'typed.inspect':()=>api.config().value};`,
-    );
-    await prepareExtensionMigration(oldRoot, preview);
-    installExtensionMigration(preview, dataDir, target, true);
-    const manifest = JSON.parse(
-      fs.readFileSync(
-        path.join(target, type === 'skill' ? 'skills' : 'plugins', 'typed-legacy', type + '.json'),
-        'utf8',
-      ),
-    );
-    expect(manifest).toMatchObject({
-      type,
-      harnessMigration: { runtimeApi: 'legacy-v1', stage: 'installed' },
-    });
-    const app = await createApplication({
-      dataDir,
-      v2ExtensionDir: target,
-      extensionHotReload: false,
-    });
-    cleanups.push(app.stop);
-    const host = app.runtime.use(extensionService),
-      row = host.raw().skillManager.registry.get('typed-legacy');
-    expect(row.loadError).toBeNull();
-    expect(host.raw().skillManager.getCapabilityProviders('typed.inspect', {})[0].fn()).toBe(
-      '原值',
-    );
-    const tools = app.runtime.use(toolService),
-      id = 'typed-legacy__typed_probe';
-    expect(tools.catalog?.('group:1').some((t) => t.id === id)).toBe(true);
-    expect(
-      await tools.execute(
-        {
-          chatKey: 'group:1',
-          settings: app.runtime.use(configService).effective('group:1'),
-          sent: 0,
-          trace() {},
-          run: {
-            id: 'typed-test',
-            revision: 0,
-            deadline: Infinity,
-            signal: new AbortController().signal,
-            assertActive() {},
-          },
+  );
+  await prepareExtensionMigration(oldRoot, preview);
+  installExtensionMigration(preview, dataDir, target, true);
+  const manifest = JSON.parse(
+    fs.readFileSync(
+      path.join(target, type === 'skill' ? 'skills' : 'plugins', 'typed-legacy', type + '.json'),
+      'utf8',
+    ),
+  );
+  expect(manifest).toMatchObject({
+    type,
+    harnessMigration: { runtimeApi: 'legacy-v1', stage: 'installed' },
+  });
+  const app = await createApplication({
+    dataDir,
+    v2ExtensionDir: target,
+    extensionHotReload: false,
+  });
+  cleanups.push(app.stop);
+  const host = app.runtime.use(extensionService),
+    row = host.raw().skillManager.registry.get('typed-legacy');
+  expect(row.loadError).toBeNull();
+  expect(host.raw().skillManager.getCapabilityProviders('typed.inspect', {})[0].fn()).toBe('原值');
+  const tools = app.runtime.use(toolService),
+    id = 'typed-legacy__typed_probe';
+  expect(tools.catalog?.('group:1').some((t) => t.id === id)).toBe(true);
+  expect(
+    await tools.execute(
+      {
+        chatKey: 'group:1',
+        settings: app.runtime.use(configService).effective('group:1'),
+        sent: 0,
+        trace() {},
+        run: {
+          id: 'typed-test',
+          revision: 0,
+          deadline: Infinity,
+          signal: new AbortController().signal,
+          assertActive() {},
         },
-        id,
-        '{}',
-      ),
-    ).toMatchObject({ content: '可调用' });
-    expect(host.list().find((item) => item.id === 'typed-legacy')?.type).toBe(type);
-  },
-);
+      },
+      id,
+      '{}',
+    ),
+  ).toMatchObject({ content: '可调用' });
+  expect(host.list().find((item) => item.id === 'typed-legacy')?.type).toBe(type);
+});
 test('迁移胶囊适配配置、能力、局部动态导入，热重载实例状态隔离', async () => {
   const root = fixture(),
     source = path.join(root, 'old/plugins/example'),
@@ -145,8 +140,7 @@ test('迁移胶囊适配配置、能力、局部动态导入，热重载实例�
   });
   cleanups.push(app.stop);
   const host = app.runtime.use(extensionService);
-  const inspect = () =>
-    host.raw().skillManager.getCapabilityProviders('example.inspect', {})[0].fn();
+  const inspect = () => host.raw().skillManager.getCapabilityProviders('example.inspect', {})[0].fn();
   expect(inspect()).toMatchObject({
     count: 1,
     suffix: '默认',
@@ -167,9 +161,7 @@ test('未知私有宿主依赖明确拒绝，旧源码保持原样', async () =>
   const original =
     'import {secret} from "../../src/unknown-host.js";export const providers={test:()=>secret};';
   fs.writeFileSync(path.join(source, 'index.js'), original);
-  await expect(compileLegacyPackage(source, path.join(root, 'new'))).rejects.toThrow(
-    '需要公开服务适配',
-  );
+  await expect(compileLegacyPackage(source, path.join(root, 'new'))).rejects.toThrow('需要公开服务适配');
   expect(fs.readFileSync(path.join(source, 'index.js'), 'utf8')).toBe(original);
 });
 
@@ -196,9 +188,7 @@ test('纯工具算法在真实 Node ESM 进程可用，不能依赖测试运行�
     }),
   ).toContain('mock-only');
 });
-const commandSource = fileURLToPath(
-  new URL('../../backup/source/plugins/ccb-command/', import.meta.url),
-);
+const commandSource = fileURLToPath(new URL('../../backup/source/plugins/ccb-command/', import.meta.url));
 test('迁移包重载等待异步关闭，失败保留旧工具及旧入站拦截，成功后切换新实例', async () => {
   const root = fixture(),
     source = path.join(root, 'old/plugins/stale'),
@@ -313,9 +303,7 @@ test.skipIf(!fs.existsSync(commandSource))(
     expect(storage.unread('group:1')).toHaveLength(0);
     expect(app.runtime.listRuns().filter((r) => r.mode === 'agent.basic')).toHaveLength(0);
     expect(
-      app.runtime
-        .listRuns()
-        .some((r) => r.mode === 'extension.ingress' && r.status === 'completed'),
+      app.runtime.listRuns().some((r) => r.mode === 'extension.ingress' && r.status === 'completed'),
     ).toBe(true);
     await host.configure('ccb-command', { enabled: false });
     await app.runtime.use(conversationService).ingest(message('command-2'));
@@ -432,11 +420,7 @@ test.skipIf(!fs.existsSync(commandSource))(
     const host = app.runtime.use(extensionService);
     await host.configure('member-aliases', { enabled: true });
     expect(
-      host.capability(
-        'member.alias-set',
-        { uid: '2', aliases: ['测试外号'], mode: 'set' },
-        'group:1',
-      ),
+      host.capability('member.alias-set', { uid: '2', aliases: ['测试外号'], mode: 'set' }, 'group:1'),
     ).toMatchObject({ ok: true });
     expect(
       host.capability('member.alias-match', { text: '测试外号来了', alias: '测试外号' }, 'group:1'),
@@ -491,12 +475,10 @@ test.skipIf(!fs.existsSync(commandSource))('关键词剥离 @ 与引用块使用
     .map((node) => (node.type === 'ExportNamedDeclaration' ? node.declaration : node))
     .filter(
       (node) =>
-        node?.type === 'FunctionDeclaration' &&
-        ['stripMentions', 'stripReplyBlocks'].includes(node.id.name),
+        node?.type === 'FunctionDeclaration' && ['stripMentions', 'stripReplyBlocks'].includes(node.id.name),
     );
   const old = new Function(
-    functions.map((node) => source.slice(node.start, node.end)).join('\n') +
-      ';return stripMentions;',
+    functions.map((node) => source.slice(node.start, node.end)).join('\n') + ';return stripMentions;',
   )() as typeof stripMentions;
   for (const input of [
     undefined,
@@ -615,9 +597,7 @@ test('停用清理顶层定时器和网络，阻止迟到发送；重新启用�
   complete({ message: { role: 'assistant', content: 'fixture' }, usage: { input: 1, output: 1 } });
   expect(await pending).toMatchObject({ error: expect.stringMatching(/停用|取消/) });
   expect(
-    app.runtime
-      .listRuns()
-      .some((r) => r.mode === 'extension.operation' && r.status === 'cancelled'),
+    app.runtime.listRuns().some((r) => r.mode === 'extension.operation' && r.status === 'cancelled'),
   ).toBe(true);
   expect(app.runtime.use(adapterService).sent).toHaveLength(0);
   model.mockRestore();
@@ -669,6 +649,13 @@ test('旧辅助模型调用保留输出预算、温度、思考关闭、显式�
     v2Managers: false,
     extensionHotReload: false,
     initialConfig: {
+      imageGeneration: {
+        console: {
+          port: Number(new URL(snow.config.httpUrl).port),
+          autoStart: false,
+          dataDirectory: path.join(root, 'disabled-image-console'),
+        },
+      },
       model: {
         ...snow.config,
         baseUrl: snow.config.httpUrl + '/v1',
@@ -731,65 +718,60 @@ test('旧辅助模型调用保留输出预算、温度、思考关闭、显式�
   expect(auxiliary?.sent).toBe(0);
   expect(snow.calls.filter((c) => c.action === 'set_input_status')).toHaveLength(1);
 });
-test.skipIf(!fs.existsSync(commandSource))(
-  '旧今日用量从新档案统计，主人访问生效且非主人拒绝',
-  async () => {
-    const root = fixture(),
-      source = path.resolve(commandSource, '../../skills/usage-report'),
-      target = path.join(root, 'extensions/skills/usage-report'),
-      manifest = JSON.parse(fs.readFileSync(path.join(source, 'skill.json'), 'utf8'));
-    await compileLegacyPackage(source, target);
-    fs.writeFileSync(
-      path.join(target, 'skill.json'),
-      JSON.stringify({ ...manifest, entry: 'harness-entry.mjs' }),
-    );
-    const app = await createApplication({
-      dataDir: path.join(root, 'data'),
-      v2ExtensionDir: path.join(root, 'extensions'),
-      v2Managers: false,
-      extensionHotReload: false,
-      initialConfig: {
-        acceptAllSessions: true,
-        legacyGlobal: { skills: { 'owner-identity': { ids: '12345' } } },
-      },
-    });
-    cleanups.push(app.stop);
-    await app.runtime.use(extensionService).configure('usage-report', { enabled: true });
-    app.runtime.use(storageService).archive({
-      id: 'recorded',
-      chatKey: 'group:1',
-      startedAt: Date.now() - 100,
-      endedAt: Date.now(),
-      status: 'completed',
-      sent: 0,
-      trace: [],
-      usage: { input: 100, output: 20, extra: { cached_tokens: 10 } },
-    });
-    const context = (chatKey: string): ToolContext => ({
-      chatKey,
-      settings: app.runtime.use(configService).effective(chatKey),
-      sent: 0,
-      trace() {},
-      run: {
-        id: 'usage-test',
-        revision: 0,
-        deadline: Infinity,
-        signal: new AbortController().signal,
-        assertActive() {},
-      },
-    });
-    const allowed = await app.runtime
-      .use(toolService)
-      .execute(context('private:12345'), 'usage-report__today', '{}');
-    expect((allowed as any).isError).not.toBe(true);
-    expect(JSON.stringify(allowed)).toContain('120');
-    expect(
-      await app.runtime
-        .use(toolService)
-        .execute(context('private:99999'), 'usage-report__today', '{}'),
-    ).toMatchObject({ isError: true });
-  },
-);
+test.skipIf(!fs.existsSync(commandSource))('旧今日用量从新档案统计，主人访问生效且非主人拒绝', async () => {
+  const root = fixture(),
+    source = path.resolve(commandSource, '../../skills/usage-report'),
+    target = path.join(root, 'extensions/skills/usage-report'),
+    manifest = JSON.parse(fs.readFileSync(path.join(source, 'skill.json'), 'utf8'));
+  await compileLegacyPackage(source, target);
+  fs.writeFileSync(
+    path.join(target, 'skill.json'),
+    JSON.stringify({ ...manifest, entry: 'harness-entry.mjs' }),
+  );
+  const app = await createApplication({
+    dataDir: path.join(root, 'data'),
+    v2ExtensionDir: path.join(root, 'extensions'),
+    v2Managers: false,
+    extensionHotReload: false,
+    initialConfig: {
+      acceptAllSessions: true,
+      legacyGlobal: { skills: { 'owner-identity': { ids: '12345' } } },
+    },
+  });
+  cleanups.push(app.stop);
+  await app.runtime.use(extensionService).configure('usage-report', { enabled: true });
+  app.runtime.use(storageService).archive({
+    id: 'recorded',
+    chatKey: 'group:1',
+    startedAt: Date.now() - 100,
+    endedAt: Date.now(),
+    status: 'completed',
+    sent: 0,
+    trace: [],
+    usage: { input: 100, output: 20, extra: { cached_tokens: 10 } },
+  });
+  const context = (chatKey: string): ToolContext => ({
+    chatKey,
+    settings: app.runtime.use(configService).effective(chatKey),
+    sent: 0,
+    trace() {},
+    run: {
+      id: 'usage-test',
+      revision: 0,
+      deadline: Infinity,
+      signal: new AbortController().signal,
+      assertActive() {},
+    },
+  });
+  const allowed = await app.runtime
+    .use(toolService)
+    .execute(context('private:12345'), 'usage-report__today', '{}');
+  expect((allowed as any).isError).not.toBe(true);
+  expect(JSON.stringify(allowed)).toContain('120');
+  expect(
+    await app.runtime.use(toolService).execute(context('private:99999'), 'usage-report__today', '{}'),
+  ).toMatchObject({ isError: true });
+});
 
 test.skipIf(!fs.existsSync(commandSource))(
   '旧头像技能恢复账号身份、多模态预览及三种图片来源；修改通过 outbound 留档',
@@ -809,9 +791,7 @@ test.skipIf(!fs.existsSync(commandSource))(
     })
       .png()
       .toBuffer();
-    const fetch = vi.fn(
-      async () => new Response(png, { headers: { 'content-type': 'image/png' } }),
-    );
+    const fetch = vi.fn(async () => new Response(png, { headers: { 'content-type': 'image/png' } }));
     const app = await createApplication({
       dataDir: path.join(root, 'data'),
       v2ExtensionDir: path.join(root, 'extensions'),
@@ -885,9 +865,9 @@ test.skipIf(!fs.existsSync(commandSource))(
     for (const sent of adapter.sent!) {
       const payload = JSON.parse(sent.text);
       expect(payload.profileImage).toMatch(/^base64:\/\//);
-      expect(
-        (await sharp(Buffer.from(payload.profileImage.slice(9), 'base64')).metadata()).format,
-      ).toBe('jpeg');
+      expect((await sharp(Buffer.from(payload.profileImage.slice(9), 'base64')).metadata()).format).toBe(
+        'jpeg',
+      );
     }
     await host.configure('self-avatar', { settings: { allowAvatarChange: false } });
     expect(await call('set_avatar', { messageId: '40001' })).toMatchObject({
@@ -951,9 +931,7 @@ test.skipIf(!fs.existsSync(commandSource))(
               type: 'function',
               function: {
                 name: calls === 1 ? 'send_message' : 'finish',
-                arguments: JSON.stringify(
-                  calls === 1 ? { messages: ['回复甲的消息'] } : { mode: 'spoken' },
-                ),
+                arguments: JSON.stringify(calls === 1 ? { messages: ['回复甲的消息'] } : { mode: 'spoken' }),
               },
             },
           ],
@@ -971,8 +949,7 @@ test.skipIf(!fs.existsSync(commandSource))(
       timestamp: Date.now(),
     });
     const until = Date.now() + 4000;
-    while (!storage.archives().length && Date.now() < until)
-      await new Promise((r) => setTimeout(r, 5));
+    while (!storage.archives().length && Date.now() < until) await new Promise((r) => setTimeout(r, 5));
     expect(storage.archives()).toHaveLength(1);
     const sent = app.runtime.use(adapterService).sent!;
     expect(sent).toHaveLength(1);
@@ -1056,8 +1033,7 @@ test.skipIf(!fs.existsSync(commandSource))(
     });
     const storage = app.runtime.use(storageService),
       until = Date.now() + 4000;
-    while (!storage.archives().length && Date.now() < until)
-      await new Promise((r) => setTimeout(r, 5));
+    while (!storage.archives().length && Date.now() < until) await new Promise((r) => setTimeout(r, 5));
     expect(storage.archives()).toHaveLength(1);
     expect(calls).toBe(3);
     expect(JSON.stringify(inputs[1])).toContain('引用');
@@ -1089,9 +1065,7 @@ test.skipIf(!fs.existsSync(commandSource))(
           persona: '普通设定',
           personaSelection: { promptId: 'fixture', rules: '全局规则保留' },
         },
-        prompts: [
-          { id: 'fixture', name: '测试模板', text: '模板中的角色：{roleText}；名字：{botName}' },
-        ],
+        prompts: [{ id: 'fixture', name: '测试模板', text: '模板中的角色：{roleText}；名字：{botName}' }],
         legacyGlobal: {
           skills: {
             'owner-identity': {

@@ -45,6 +45,11 @@ export const memoryRecordSchema = z.object({
     )
     .optional(),
   status: z.enum(['active', 'superseded', 'deleted']),
+  qualityReview: z.object({
+    status: z.enum(['quarantined', 'approved']),
+    reasons: z.array(z.string().max(200)).max(20),
+    reviewedAt: z.number().int(),
+  }).optional(),
   revision: z.number().int().positive(),
   createdAt: z.number().int(),
   updatedAt: z.number().int(),
@@ -67,6 +72,7 @@ export const scratchpadNoteSchema = z.object({
   id: z.string().uuid(),
   chatKey: z.string(),
   text: z.string().min(1).max(10000),
+  authoredBy: z.enum(['user', 'agent', 'migration']).optional(),
   important: z.boolean(),
   promotion: z.enum(['none', 'pending', 'done', 'failed']),
   sourceIds: z.array(z.number().int().positive()).max(30),

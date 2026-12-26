@@ -4,6 +4,7 @@ import { useRef, useState } from 'react';
 import type { ChatDirectoryEntry } from '@qq-harness/contracts';
 import { chatInitial } from '@qq-harness/contracts';
 import { confirmDiscardChanges, Slot } from '@qq-harness/client-sdk';
+import { RateLimitSummary } from './rate-limit.js';
 
 export function DirectoryList({
   chats,
@@ -11,12 +12,16 @@ export function DirectoryList({
   chosen,
   choose,
   select,
+  snapshotAgeMs,
+  stale,
 }: {
   chats: ChatDirectoryEntry[];
   current: string;
   chosen: string[];
   choose: (keys: string[]) => void;
   select: (key: string) => void;
+  snapshotAgeMs: number;
+  stale: boolean;
 }) {
   const scroll = useRef<HTMLDivElement>(null),
     [active, setActive] = useState('');
@@ -89,6 +94,7 @@ export function DirectoryList({
                   <span className="directory-name">
                     <strong>{chat.displayName}</strong>
                     <small>{chat.lastText || chat.chatKey}</small>
+                    <RateLimitSummary snapshot={chat.rateLimit} ageMs={snapshotAgeMs} stale={stale} />
                   </span>
                   <span
                     className={`presence ${chat.denied ? 'blocked' : chat.allowed && chat.online ? 'online' : ''}`}

@@ -8,7 +8,7 @@ import {
   memoryScheduleOverrideSchema,
   type HarnessConfig,
 } from '@qq-harness/contracts';
-import { configService } from '@qq-harness/domain';
+import { configService, measureSyncOperation } from '@qq-harness/domain';
 import {
   deepMerge,
   readJson,
@@ -17,6 +17,19 @@ import {
   restoreMaskedSecrets,
   stripSessionSecrets,
 } from '@qq-harness/files';
+
+function normalizeFallbackPatch(value: unknown): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+  const settings = value as Record<string, unknown>;
+  const selection = settings.modelSelection;
+  if (!selection || typeof selection !== 'object' || Array.isArray(selection)) return value;
+  const model = selection as Record<string, unknown>;
+  if (!Array.isArray(model.fallbacks) || Object.hasOwn(model, 'fallbackMode')) return value;
+  return {
+    ...settings,
+    modelSelection: { ...model, fallbackMode: model.fallbacks.length ? 'override' : 'inherit' },
+  };
+}
 export function configFile(
   dataDir: string,
   initial: unknown = {},
@@ -59,16 +72,29 @@ export function configFile(
       };
       ctx.provide(configService, {
         initialOperations: () => structuredClone(loaded.operations ?? {}),
-        get: () => structuredClone(config),
+        get: () =>
+          measureSyncOperation(
+            (type, data) => ctx.host.publish(type, data),
+            ctx.id,
+            'get',
+            () => structuredClone(config),
+          ),
+        section: (key) => structuredClone(config[key]),
         public: () => {
           const value = structuredClone(config);
           const { apiKey, ...model } = value.model;
+          const {
+            accessKey: imageAccessKey,
+            secretKey: imageSecretKey,
+            ...imageGeneration
+          } = value.imageGeneration;
           const { accessToken, httpAccessToken, ...onebot } = value.onebot;
           return {
             ...value,
             operations: redactConfigTree({
               ...value.operations,
               opencodeGoKey: value.operations.opencodeGoKey ? '******' : '',
+              commandCodeKey: value.operations.commandCodeKey ? '******' : '',
               deepseekKey: value.operations.deepseekKey ? '******' : '',
               glmKey: value.operations.glmKey ? '******' : '',
             }),
@@ -88,6 +114,11 @@ export function configFile(
               hasApiKey: Boolean(apiKey),
             })),
             model: { ...model, hasApiKey: Boolean(apiKey) },
+            imageGeneration: {
+              ...imageGeneration,
+              hasAccessKey: Boolean(imageAccessKey),
+              hasSecretKey: Boolean(imageSecretKey),
+            },
             onebot: {
               ...onebot,
               hasAccessToken: Boolean(accessToken),
@@ -95,17 +126,69 @@ export function configFile(
             },
           };
         },
-        effective: (chatKey) =>
-          structuredClone({
-            ...(config.profiles[chatKey] ?? config.defaults),
+        effective: (chatKey) => {
+          const settings = config.profiles[chatKey] ?? config.defaults;
+          return structuredClone({
+            ...settings,
+            modelSelection: {
+              ...settings.modelSelection,
+              fallbackMode:
+                !config.profiles[chatKey] && chatKey !== 'default'
+                  ? 'inherit'
+                  : settings.modelSelection.fallbackMode,
+              fallbacks:
+                settings.modelSelection.fallbackMode === 'inherit'
+                  ? config.defaults.modelSelection.fallbacks
+                  : settings.modelSelection.fallbacks,
+            },
             memory: {
               ...config.defaults.memory,
               ...config.memoryOverrides[chatKey],
             },
-          }),
+          });
+        },
         patch: (patch) => {
           ctx.assertActive();
+          if (
+            patch &&
+            typeof patch === 'object' &&
+            'imageGeneration' in patch &&
+            patch.imageGeneration &&
+            typeof patch.imageGeneration === 'object' &&
+            Object.keys(patch.imageGeneration).some(
+              (key) =>
+                ![
+                  'console',
+                  'enabled',
+                  'quota',
+                  'chatQuota',
+                  'agentPrompts',
+                  'policyVersion',
+                  'failureThreshold',
+                ].includes(key),
+            )
+          )
+            throw Error('供应商密钥、模型与生成请求设置由 Image Console 管理');
           patch = restoreMaskedSecrets(patch, config);
+          if (patch && typeof patch === 'object') {
+            const update = patch as Record<string, unknown>;
+            patch = {
+              ...update,
+              ...(Object.hasOwn(update, 'defaults')
+                ? { defaults: normalizeFallbackPatch(update.defaults) }
+                : {}),
+              ...(update.profiles && typeof update.profiles === 'object' && !Array.isArray(update.profiles)
+                ? {
+                    profiles: Object.fromEntries(
+                      Object.entries(update.profiles).map(([key, value]) => [
+                        key,
+                        normalizeFallbackPatch(value),
+                      ]),
+                    ),
+                  }
+                : {}),
+            };
+          }
           if (patch && typeof patch === 'object' && 'providers' in patch && Array.isArray(patch.providers))
             patch = {
               ...patch,
@@ -119,6 +202,9 @@ export function configFile(
               ),
             };
           const next = configSchema.parse(deepMerge(config, patch));
+          if (next.defaults.imageGeneration.enabled)
+            throw Error('生图必须在具体会话中单独开启，不能设为默认开启');
+          if (next.defaults.imageGeneration.personaImage) throw Error('人设图必须在具体会话中单独配置');
           if (patch && typeof patch === 'object' && 'systemPresence' in patch && next.systemPresence)
             next.paused = next.systemPresence.state === 'offline';
           else if (next.paused !== config.paused && config.systemPresence)
@@ -157,9 +243,11 @@ export function configFile(
           ctx.assertActive();
           chatKeySchema.parse(chatKey);
           const created = !config.profiles[chatKey];
-          const snapshot = chatSettingsSchema.parse(
-            deepMerge(config.profiles[chatKey] ?? config.defaults, patch),
-          );
+          const base = config.profiles[chatKey] ?? {
+            ...config.defaults,
+            modelSelection: { ...config.defaults.modelSelection, fallbackMode: 'inherit', fallbacks: [] },
+          };
+          const snapshot = chatSettingsSchema.parse(deepMerge(base, normalizeFallbackPatch(patch)));
           snapshot.legacySession = stripSessionSecrets(snapshot.legacySession);
           save({
             ...config,
@@ -202,6 +290,7 @@ export function configFile(
             tools: ['plugins', 'tools'],
             sticker: [],
             images: [],
+            'image-generation': ['imageGeneration'],
           };
           const keys = sections[section];
           if (!keys) throw new Error('未知设置分区');
@@ -210,6 +299,8 @@ export function configFile(
           if (profile)
             for (const key of keys)
               (profile as Record<string, unknown>)[key] = (next.defaults as Record<string, unknown>)[key];
+          if (profile && section === 'model')
+            profile.modelSelection = { ...profile.modelSelection, fallbackMode: 'inherit', fallbacks: [] };
           const legacySections: Record<string, string[]> = {
             persona: ['persona'],
             model: ['api'],

@@ -1,6 +1,8 @@
 import { z } from 'zod';
+import { processRecoverySettingsSchema, type ProcessRecoveryStatus } from './process-recovery.js';
 
 export const qqPortableSettingsSchema = z.object({
+  ...processRecoverySettingsSchema.shape,
   directory: z.string().max(2000).default(''),
   dataDirectory: z.string().max(2000).default(''),
 });
@@ -13,4 +15,5 @@ export interface QqPortableStatus {
   pid: number | null;
   allowLaunch: boolean;
   message: string;
+  recovery?: ProcessRecoveryStatus;
 }

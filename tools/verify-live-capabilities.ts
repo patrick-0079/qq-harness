@@ -21,7 +21,7 @@ const cfg=configSchema.parse(deepMerge(input,{acceptAllSessions:false,admissions
 cfg.profiles={};cfg.defaults.modelSelection={...cfg.defaults.modelSelection,providerId:'',model:cfg.model.model,fallbacks:[]};
 cfg.defaults.legacySession.api={...reference.api,vision:true};
 writeJsonAtomic(path.join(dataDir,'config.json'),cfg);
-const evidence:{at:string;scope:string[];productionChanged:boolean;checks:Record<string,unknown>[]}={at:new Date().toISOString(),scope:allowed,productionChanged:false,checks:[]};
+const evidence:{at:string;scope:readonly string[];productionChanged:boolean;checks:Record<string,unknown>[]}={at:new Date().toISOString(),scope:allowed,productionChanged:false,checks:[]};
 const record=(name:string,passed:boolean,details:Record<string,unknown>={})=>{const item={name,passed,...details};evidence.checks.push(item);console.log(JSON.stringify(item));};
 let app:Awaited<ReturnType<typeof createApplication>>|undefined;
 try{

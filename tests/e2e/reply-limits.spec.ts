@@ -18,16 +18,12 @@ test('单会话回复条数上限保存并刷新持久化，默认会话有独�
     await page.reload();
     await page.getByRole('tab', { name: '设置', exact: true }).click();
     await page.getByRole('button', { name: '聊天策略', exact: true }).click();
-    await expect(
-      page.getByRole('spinbutton', { name: '每轮回复消息上限', exact: true }),
-    ).toHaveValue('3');
+    await expect(page.getByRole('spinbutton', { name: '每轮回复消息上限', exact: true })).toHaveValue('3');
     await page.screenshot({ path: 'test-results/reply-limit-settings.png' });
     await page.goto('/chats?chat=default');
     await page.getByRole('tab', { name: '设置', exact: true }).click();
     await page.getByRole('button', { name: '聊天策略', exact: true }).click();
-    await expect(
-      page.getByRole('spinbutton', { name: '每轮回复消息上限', exact: true }),
-    ).toBeVisible();
+    await expect(page.getByRole('spinbutton', { name: '每轮回复消息上限', exact: true })).toBeVisible();
   } finally {
     await request.delete('/api/profiles/' + encodeURIComponent(chat));
   }
@@ -50,19 +46,19 @@ test('小窗口下长会话名和运行元信息不挤压正文，日期筛选�
   const id = (await response.json()).id;
   await page.goto('/chats?chat=' + chat);
   await page.getByRole('tab', { name: '运行记录', exact: true }).click();
+  await page.getByRole('button', { name: '查看记录 ' + id, exact: true }).click();
   const detail = page.getByRole('region', { name: '运行详情' });
-  await expect(detail.getByText(id, { exact: true })).toBeVisible();
+  await expect(detail).toBeVisible();
   await expect(detail.getByRole('button', { name: '导出完整记录', exact: true })).toBeEnabled();
   const timeline = page.locator('.run-detail-inline>.timeline');
   await expect(timeline).toBeVisible();
   await expect(page.locator('.run-settings-snapshot')).not.toHaveAttribute('open');
   const body = await timeline.boundingBox(),
-    panel = await page.locator('.run-browser').boundingBox();
-  expect(body!.y - panel!.y).toBeLessThan(125);
-  expect(panel!.y + panel!.height - body!.y).toBeGreaterThan(panel!.height * 0.6);
-  expect((await page.locator('.chat-detail>.section-heading').boundingBox())!.height).toBeLessThan(
-    80,
-  );
+    panel = await page.locator('.tab-content').boundingBox();
+  expect(body!.y - panel!.y).toBeLessThan(200);
+  expect(body!.y).toBeLessThan(panel!.y + panel!.height);
+  expect((await page.locator('.chat-detail>.section-heading').boundingBox())!.height).toBeLessThan(80);
+  await page.getByRole('button', { name: '返回运行列表', exact: true }).click();
   await page.locator('.run-date-filter>summary').click();
   await expect(page.getByLabel('运行开始日期', { exact: true })).toBeVisible();
   await page.getByLabel('运行开始日期', { exact: true }).fill('2026-01-01');

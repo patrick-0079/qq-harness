@@ -11,10 +11,8 @@ import {
   memoryRepository,
   modelService,
   storageService,
-  conversationService,
 } from '@qq-harness/domain';
 import { createApplication } from '../apps/server/src/app.js';
-import type { MemoryRecord } from '@qq-harness/contracts';
 const apps: Awaited<ReturnType<typeof createApplication>>[] = [];
 afterEach(async () => {
   for (const app of apps.splice(0).reverse()) await app.stop();
@@ -82,7 +80,7 @@ test('默认间隔、独立会话快照及记忆间隔继承互不混淆', async
   cfg.saveMemorySchedule('group:1', null);
   expect(cfg.effective('group:1').memory.shortIntervalMs).toBe(60000);
 });
-test('草稿整理前不生效，短期更正按阶段传播且旧中长期不能重新命中', async () => {
+test('草稿整理前不生效，更正退出旧结论且无新增证据不能机械晋升长期', async () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-10-27T00:00:00Z'));
   const app = await boot(),
@@ -117,32 +115,31 @@ test('草稿整理前不生效，短期更正按阶段传播且旧中长期不�
       .list('group:1')
       .filter((r) => r.document?.role !== 'persona')
       .map((r) => r.tier),
-  ).toEqual(['short', 'medium', 'long']);
+  ).toEqual(['short', 'medium']);
   const latest = memory.list('group:1').filter((r) => r.document?.role !== 'persona');
   expect(latest.every((r) => r.factVersion! >= 1)).toBe(true);
   expect(latest.filter((r) => r.tier !== 'short').every((r) => !!r.document)).toBe(true);
-  expect(latest.find((r) => r.tier === 'long')?.derivedFrom).toEqual([
-    { id: latest.find((r) => r.tier === 'medium')!.id, revision: 1 },
-  ]);
+  expect(latest.some((r) => r.tier === 'long')).toBe(false);
   await vi.advanceTimersByTimeAsync(121000);
   expect(
     memory
       .list('group:1')
       .filter((r) => r.document?.role !== 'persona')
       .map((r) => r.tier),
-  ).toEqual(['long']);
-  expect((await memory.search('group:1', '咖啡'))[0]?.record.tier).toBe('long');
-  const record = memory.list('group:1').filter((r) => r.document?.role !== 'persona')[0]!;
-  memory.remove(record.id, record.revision);
+  ).toEqual([]);
+  expect(await memory.search('group:1', '咖啡')).toEqual([]);
   expect(memory.list('group:1').filter((r) => r.document?.role !== 'persona')).toEqual([]);
   await vi.advanceTimersByTimeAsync(4000);
-  expect(repo.records().some((r) => r.tier === 'long' && r.status === 'deleted')).toBe(true);
+  expect(
+    repo.records().some((r) => r.document?.role !== 'persona' && r.tier === 'long' && r.status === 'active'),
+  ).toBe(false);
 });
 test('手工笔记无需消息来源，编辑与删除经短期整理传播且修订保留', async () => {
   const app = await boot(),
     memory = app.runtime.use(memoryService),
     repo = app.runtime.use(memoryRepository);
   const note = memory.note('group:1', '周五讨论预算');
+  repo.saveNote({ ...note, authoredBy: 'user', revision: note.revision + 1 }, note.revision);
   expect(note.sourceIds).toEqual([]);
   expect(memory.list('group:1').filter((r) => r.document?.role !== 'persona')).toEqual([]);
   expect((await waitMemoryRequest(app, memory.consolidate('group:1'))).status).toBe('completed');
@@ -157,7 +154,7 @@ test('手工笔记无需消息来源，编辑与删除经短期整理传播且�
       .filter((r) => r.tier !== 'short')
       .every((r) => !!r.document),
   ).toBe(true);
-  expect(records[0]?.sources[0]).toMatchObject({ noteId: note.id, noteRevision: 1 });
+  expect(records[0]?.sources[0]).toMatchObject({ noteId: note.id, noteRevision: 2 });
   memory.updateNote('group:1', note.id, { text: '周六讨论预算' });
   expect(memory.list('group:1').filter((r) => r.document?.role !== 'persona')[0]?.text).toBe('周五讨论预算');
   await waitMemoryRequest(app, memory.consolidate('group:1', 'short'));
@@ -271,6 +268,8 @@ test('整理失败不推进游标，定时重试只提交一次事实并记录�
   expect(calls).toBe(1);
   expect(app.runtime.use(memoryRepository).cursor('group:1')).toBe(0);
   expect(app.runtime.use(memoryService).consolidation('group:1').stages.short.lastFailureAt).toBeDefined();
+  await vi.advanceTimersByTimeAsync(59000);
+  expect(calls).toBe(1);
   await vi.advanceTimersByTimeAsync(1000);
   expect(calls).toBe(2);
   expect(app.runtime.use(memoryRepository).cursor('group:1')).toBe(1);
@@ -297,7 +296,13 @@ test('重启补做过期计划一次，草稿、笔记与游标不丢失', async
   const memory = first.runtime.use(memoryService),
     r = memory.remember(sample());
   memory.update(r.id, { text: '喜欢水' }, 1);
-  memory.note('group:1', '重启整理事项');
+  const restartNote = memory.note('group:1', '重启整理事项');
+  first.runtime
+    .use(memoryRepository)
+    .saveNote(
+      { ...restartNote, authoredBy: 'user', revision: restartNote.revision + 1 },
+      restartNote.revision,
+    );
   await first.stop();
   apps.splice(apps.indexOf(first), 1);
   vi.setSystemTime(new Date('2026-10-27T00:00:10Z'));
@@ -364,7 +369,7 @@ test('整理期间停用会话会取消运行，迟到模型结果不得落库',
   expect(app.runtime.use(memoryRepository).cursor('group:1')).toBe(0);
 });
 
-test('过期但未整理的短期与笔记仍保留，成功传递后才归档', async () => {
+test('过期未整理的短期与笔记退出召回且不再晋升', async () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-10-27T00:00:00Z'));
   const app = await boot(),
@@ -380,14 +385,14 @@ test('过期但未整理的短期与笔记仍保留，成功传递后才归档',
       .list('group:1')
       .filter((r) => r.document?.role !== 'persona')
       .some((r) => r.id === record.id),
-  ).toBe(true);
-  expect((await memory.search('group:1', '茶'))[0]?.record.id).toBe(record.id);
-  expect(memory.notes('group:1').some((n) => n.id === note.id)).toBe(true);
+  ).toBe(false);
+  expect(await memory.search('group:1', '茶')).toEqual([]);
+  expect(memory.notes('group:1').some((n) => n.id === note.id)).toBe(false);
   expect(repo.expireNotes(Date.now())).toBe(0);
   await waitMemoryRequest(app, memory.consolidate('group:1', 'short'));
-  expect(repo.note(note.id)?.consolidatedAt).toBeDefined();
+  expect(repo.note(note.id)?.consolidatedAt).toBeUndefined();
   await waitMemoryRequest(app, memory.consolidate('group:1', 'medium'));
-  expect(repo.record(record.id)?.consolidatedAt).toBeDefined();
+  expect(repo.record(record.id)?.consolidatedAt).toBeUndefined();
   await vi.advanceTimersByTimeAsync(1000);
   expect(repo.record(record.id)?.status).toBe('superseded');
   expect(repo.note(note.id)?.status).toBe('expired');
@@ -396,5 +401,5 @@ test('过期但未整理的短期与笔记仍保留，成功传递后才归档',
       .list('group:1')
       .filter((r) => r.document?.role !== 'persona')
       .some((r) => r.tier === 'medium' && r.text === record.text),
-  ).toBe(true);
+  ).toBe(false);
 });

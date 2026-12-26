@@ -8,7 +8,7 @@ const cleanup:(()=>unknown|Promise<unknown>)[]=[];
 afterEach(async()=>{for(const fn of cleanup.splice(0).reverse())await fn();});
 test('搜索配置入口脱敏，删除／重排提供方不能串用其他渠道密钥，测试通过运行系统执行',async()=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'harness-search-settings-'));cleanup.push(()=>{const full=fs.realpathSync(root);if(path.dirname(full)!==fs.realpathSync(os.tmpdir())||!path.basename(full).startsWith('harness-search-settings-'))throw new Error('清理越界');fs.rmSync(full,{recursive:true,force:true});});
- const fetch=vi.fn(async(_url:unknown,init?:RequestInit)=>new Response(JSON.stringify({results:[{title:'测试',url:'https://fixture.invalid',content:'结果'}]})));
+ const fetch=vi.fn(async(_url:unknown,_init?:RequestInit)=>new Response(JSON.stringify({results:[{title:'测试',url:'https://fixture.invalid',content:'结果'}]})));
  const app=await createApplication({dataDir:root,extensionHotReload:false,v2Managers:false,initialConfig:{legacyGlobal:{webSearch:{provider:'custom:b',providers:[{id:'a',baseUrl:'https://a.invalid',apiKey:'secret-for-a'},{id:'b',baseUrl:'https://b.invalid',apiKey:'secret-for-b'}]}}},web:{searchFetch:fetch}});cleanup.push(app.stop);
  const request=(method:string,body?:unknown)=>app.app.request('http://127.0.0.1/api/web/settings',{method,...(body?{headers:{'content-type':'application/json'},body:JSON.stringify(body)}:{})});
  const initial=await (await request('GET')).json() as any;expect(initial.providers.map((p:any)=>p.apiKey)).toEqual(['******','******']);

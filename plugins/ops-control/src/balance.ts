@@ -1,20 +1,19 @@
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { OperationsSettings } from '@qq-harness/contracts';
-export const channels = ['opencode-go', 'deepseek', 'glm', 'mimo'] as const;
-export type BalanceChannel = (typeof channels)[number];
-export interface BalanceResult {
-  channel: BalanceChannel;
-  status: 'ok' | 'unconfigured' | 'timeout' | 'unauthorized' | 'failed';
-  at: number;
-  lines: string[];
-}
+import type { OperationsSettings, BalanceResult, BalanceWindow, BalanceChannel } from '@qq-harness/contracts';
+import { queryCommandCode } from './command-code.js';
+import { quotaLines, quotaRemaining, quotaResetAt } from './quota.js';
+export type { BalanceResult, BalanceChannel } from '@qq-harness/contracts';
+export const channels = ['opencode-go', 'deepseek', 'glm', 'mimo', 'commandcode'] as const;
 const credentials = {
   'opencode-go': 'opencodeGoKey',
   deepseek: 'deepseekKey',
   glm: 'glmKey',
   mimo: 'mimoCookie',
+  commandcode: 'commandCodeKey',
 } as const;
+export const configuredBalanceChannels = (settings: OperationsSettings): BalanceChannel[] =>
+  channels.filter((channel) => settings[credentials[channel]].trim());
 class BalanceQueryError extends Error {
   constructor(
     message: string,
@@ -58,11 +57,15 @@ export function normalizeChannel(value: string): BalanceChannel | 'all' {
     小米: 'mimo',
     opencode: 'opencode-go',
     go: 'opencode-go',
+    commondcode: 'commandcode',
+    'command-code': 'commandcode',
+    'command code': 'commandcode',
+    cc: 'commandcode',
   };
   const normalized = value.trim().toLowerCase();
   const id = aliases[normalized] ?? normalized;
   if (id === 'all' || channels.includes(id as BalanceChannel)) return id as BalanceChannel | 'all';
-  throw Error('未知渠道，可选 opencode-go、deepseek、glm、mimo');
+  throw Error('未知渠道，可选 opencode-go、deepseek、glm、mimo、commandcode');
 }
 export function createBalanceQuery(fetcher: typeof fetch = fetch) {
   const cache = new Map<string, BalanceResult>(),
@@ -74,15 +77,16 @@ export function createBalanceQuery(fetcher: typeof fetch = fetch) {
   ): Promise<BalanceResult[]> => {
     const channel = normalizeChannel(selected);
     return Promise.all(
-      (channel === 'all' ? [...channels] : [channel]).map(async (id) => {
+      (channel === 'all'
+        ? configuredBalanceChannels(settings)
+        : configuredBalanceChannels(settings).filter((id) => id === channel)
+      ).map(async (id) => {
         const token = settings[credentials[id]].trim(),
           key = createHash('sha256')
             .update(JSON.stringify([id, token, settings.glmRegion, settings.timeoutMs]))
             .digest('hex');
         const old = cache.get(key);
         if (old && Date.now() - old.at < 60000) return old;
-        if (!token)
-          return { channel: id, status: 'unconfigured' as const, at: Date.now(), lines: ['未配置凭据'] };
         const existing = pending.get(key);
         if (existing) return existing;
         const task = (async () => {
@@ -103,6 +107,10 @@ export function createBalanceQuery(fetcher: typeof fetch = fetch) {
                 if (!res.ok) {
                   if (res.status === 401 || res.status === 403)
                     throw new BalanceQueryError('凭据无效、过期或区域不匹配', 'unauthorized');
+                  if (id === 'commandcode' && res.status === 404)
+                    throw new BalanceQueryError(
+                      'Command Code 未公开 Alpha 接口暂不可用（HTTP 404），请到 https://commandcode.ai/studio 查看',
+                    );
                   throw new BalanceQueryError(
                     res.status === 429
                       ? '渠道请求过于频繁（HTTP 429），请稍后重试'
@@ -132,7 +140,12 @@ export function createBalanceQuery(fetcher: typeof fetch = fetch) {
           let result: BalanceResult;
           try {
             let lines: string[] = [];
-            if (id === 'deepseek') {
+            let windows: BalanceWindow[] | undefined;
+            if (id === 'commandcode') {
+              ({ lines, windows } = await queryCommandCode(get, (message) => {
+                throw new BalanceQueryError(message);
+              }));
+            } else if (id === 'deepseek') {
               const data = await get('https://api.deepseek.com/user/balance');
               if (!Array.isArray(data.balance_infos) || !data.balance_infos.length)
                 throw new BalanceQueryError('DeepSeek 返回格式无法识别（缺少 balance_infos）');
@@ -159,26 +172,28 @@ export function createBalanceQuery(fetcher: typeof fetch = fetch) {
             } else if (id === 'opencode-go') {
               const data = await get('https://opencode.ai/zen/go/v1/usage'),
                 root = data.usage ?? data.data?.usage ?? data.data ?? data;
-              for (const [label, names] of [
-                ['5 小时滚动', ['rolling']],
-                ['每周', ['weekly', 'week']],
-                ['每月', ['monthly', 'month']],
+              windows = [];
+              for (const [period, names] of [
+                ['fiveHour', ['rolling', 'fiveHour']],
+                ['week', ['weekly', 'week']],
+                ['month', ['monthly', 'month']],
               ] as const) {
                 const w = names.map((n) => root[n]).find(Boolean);
-                if (!w) continue;
-                const raw = w.percent ?? w.usagePercent ?? w.percentage ?? w.percentUsed;
+                const raw = w?.percent ?? w?.usagePercent ?? w?.percentage ?? w?.percentUsed;
                 const used = numeric(raw)
                   ? Number(raw)
-                  : numeric(w.used ?? w.usage) && Number(w.limit ?? w.total) > 0
+                  : numeric(w?.used ?? w?.usage) && Number(w?.limit ?? w?.total) > 0
                     ? (Number(w.used ?? w.usage) / Number(w.limit ?? w.total)) * 100
                     : NaN;
-                if (Number.isFinite(used))
-                  lines.push(
-                    `${label}：已用 ${used.toFixed(1)}%，剩余 ${Math.max(0, 100 - used).toFixed(1)}%${w.resetsAt ? `，重置时间 ${String(w.resetsAt)}` : ''}`,
-                  );
+                windows.push({
+                  period,
+                  remainingPercent: quotaRemaining(100 - used),
+                  resetAt: quotaResetAt(w?.resetsAt ?? w?.resetAt ?? w?.reset_at),
+                });
               }
-              if (!lines.length)
+              if (windows.every((window) => window.remainingPercent === null))
                 throw new BalanceQueryError('OpenCode Go 返回格式无法识别（缺少有效配额窗口）');
+              lines = quotaLines(windows);
             } else {
               const host = settings.glmRegion === 'global' ? 'https://api.z.ai' : 'https://open.bigmodel.cn';
               const glm = async (path: string) => {
@@ -223,7 +238,7 @@ export function createBalanceQuery(fetcher: typeof fetch = fetch) {
                 if (!lines.length) throw new BalanceQueryError('GLM 没有可识别的配额');
               }
             }
-            result = { channel: id, status: 'ok', at: Date.now(), lines };
+            result = { channel: id, status: 'ok', at: Date.now(), lines, ...(windows ? { windows } : {}) };
           } catch (e) {
             const failure = requestError(e);
             result = {

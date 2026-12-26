@@ -159,6 +159,59 @@ test('send_message 的相似括号引用实际发送原生分段，正文与留�
   expect(outgoing.map((m) => m.text)).toEqual(['第一条', '兼容引用测试', '〖说明〗保留']);
   expect(JSON.stringify(adapter.sent)).not.toContain('〖reply:');
 });
+
+test('陌生控制标记阻止发送并可修正重试，纯文本@进入原生段', async () => {
+  const app = await boot(),
+    adapter = app.runtime.use(adapterService),
+    tools = app.runtime.use(toolService),
+    payload = vi.spyOn(adapter, 'sendPayload');
+  const { z } = await import('zod');
+  app.runtime.install({
+    id: 'test-marker-guard',
+    setup(ctx) {
+      ctx.mode({
+        id: 'test.marker-guard',
+        input: z.object({}),
+        execute: async (run) => {
+          const context: ToolContext = {
+            run,
+            chatKey: 'group:1',
+            settings: ctx.use(configService).effective('group:1'),
+            sent: 0,
+            trace() {},
+          };
+          const rejected = await tools.execute(
+            context,
+            'send_message',
+            JSON.stringify({ messages: ['⦾reply::12345678⦾测试正文'] }),
+          );
+          expect(rejected).toMatchObject({ isError: true, sent: 0 });
+          expect(adapter.sent).toHaveLength(0);
+          expect(context.sent).toBe(0);
+          return tools.execute(
+            context,
+            'send_message',
+            JSON.stringify({ messages: ['你好 @12345678，请看正文'] }),
+          );
+        },
+      });
+    },
+  });
+  await app.runtime.settled();
+  const run = app.runtime.submit({ mode: 'test.marker-guard', partitionKey: 'group:1', input: {} });
+  expect(await app.runtime.wait(run.id)).toMatchObject({
+    status: 'completed',
+    result: { sent: 1, failed: [] },
+  });
+  expect(payload.mock.calls[0]?.[1]).toEqual({
+    segments: [
+      { type: 'text', data: { text: '你好 ' } },
+      { type: 'at', data: { qq: '12345678' } },
+      { type: 'text', data: { text: '，请看正文' } },
+    ],
+  });
+  expect(adapter.sent).toHaveLength(1);
+});
 test('finish 两次纠正后标未验证，目录与执行共用工具开关，默认扩展 scope 可用', async () => {
   const app = await boot();
   const cfg = app.runtime.use(configService),

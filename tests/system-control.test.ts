@@ -15,6 +15,8 @@ import {
   memoryAgentService,
   reminderService,
   outboundService,
+  operationsAlertService,
+  imageGenerationService,
 } from '@qq-harness/domain';
 import { operationsSettingsSchema } from '@qq-harness/contracts';
 import { createBalanceQuery } from '../plugins/ops-control/src/balance.js';
@@ -76,6 +78,95 @@ test('统一状态持久化、幂等、并发版本与普通配置保护', async
   const next = await createApplication(f.options);
   cleanups.push(next.stop);
   expect(next.runtime.use(systemControlService).get()).toEqual(first);
+});
+
+test('通用报警在系统下线、无普通准入且私聊指令关闭时发给主人，幂等并脱敏', async () => {
+  const f = await fixture({
+    acceptAllSessions: false,
+    operations: { privateEnabled: false, alerts: { enabled: true, ownerId: '11111' } },
+    model: { apiKey: 'alarm-test-secret' },
+  });
+  f.change('offline');
+  const alerts = f.runtime.use(operationsAlertService);
+  const input = { id: 'generic-incident', source: 'test', title: '测试报警', message: 'alarm-test-secret' };
+  alerts.alert(input);
+  alerts.alert(input);
+  await vi.waitFor(() => expect(f.sent).toHaveLength(1));
+  expect(f.sent[0]?.chatKey).toBe('private:11111');
+  expect(f.sent[0]?.text).not.toContain('alarm-test-secret');
+  const records = await (await f.app.request('/api/operations/alerts')).json();
+  expect(records.items).toHaveLength(1);
+  expect(records.items[0].status).toBe('sent');
+  expect(f.control.get().state).toBe('offline');
+});
+
+test('生图失败按完成顺序去重，成功清零，阈值下线并报警；手动上线可重新触发', async () => {
+  const f = await fixture({
+    imageGeneration: { failureThreshold: 2 },
+    operations: { alerts: { enabled: true, ownerId: '11111' } },
+  });
+  const monitor = (f.runtime.use(imageGenerationService) as any).failureMonitor;
+  const start = Date.now() + 1000;
+  monitor.observe([{ id: 'old', state: 'failed', completedAt: 1 }]);
+  const a = { id: 'a', state: 'failed', completedAt: start };
+  monitor.observe([a, a]);
+  expect(f.control.get().state).toBe('online');
+  monitor.observe([
+    { id: 'cancel', state: 'cancelled', completedAt: start + 1 },
+    { id: 'ok', state: 'succeeded', completedAt: start + 2 },
+  ]);
+  monitor.observe([{ id: 'b', state: 'failed', completedAt: start + 3 }]);
+  expect(f.control.get().state).toBe('online');
+  monitor.observe([{ id: 'c', state: 'failed', completedAt: start + 4 }]);
+  expect(f.control.get().state).toBe('offline');
+  await vi.waitFor(() => expect(f.sent).toHaveLength(1));
+  monitor.observe([{ id: 'c', state: 'failed', completedAt: start + 4 }]);
+  expect(f.sent).toHaveLength(1);
+  f.change('online');
+  monitor.observe([{ id: 'd', state: 'failed', completedAt: start + 5 }]);
+  expect(f.control.get().state).toBe('online');
+  monitor.observe([{ id: 'e', state: 'failed', completedAt: start + 6 }]);
+  await vi.waitFor(() => expect(f.sent).toHaveLength(2));
+});
+
+test('生图弱依赖运维报警：未安装也自动下线；失败计数与游标重载后仍保留', async () => {
+  const f = await fixture({ imageGeneration: { failureThreshold: 3 } });
+  const start = Date.now() + 1000;
+  (f.runtime.use(imageGenerationService) as any).failureMonitor.observe([
+    { id: 'one', state: 'failed', completedAt: start },
+    { id: 'two', state: 'failed', completedAt: start + 1 },
+  ]);
+  await f.runtime.setEnabled('image-generation', false);
+  await f.runtime.setEnabled('image-generation', true);
+  await f.runtime.setEnabled('ops-control', false);
+  const monitor = (f.runtime.use(imageGenerationService) as any).failureMonitor;
+  monitor.observe([
+    { id: 'two', state: 'failed', completedAt: start + 1 },
+    { id: 'three', state: 'failed', completedAt: start + 2 },
+  ]);
+  expect(f.control.get().state).toBe('offline');
+  expect(f.sent).toHaveLength(0);
+  expect(f.control.logs().some((l) => l.status === 'skipped' && l.message.includes('报警接口不可用'))).toBe(
+    true,
+  );
+});
+
+test('报警送达未知不自动重发，黑名单不能被报警特权绕过', async () => {
+  const f = await fixture({
+    deniedUsers: ['11111'],
+    operations: { alerts: { enabled: true, ownerId: '11111' } },
+  });
+  f.runtime
+    .use(operationsAlertService)
+    .alert({ id: 'blocked-alert', source: 'test', title: '警报', message: '测试' });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  expect(f.sent).toHaveLength(0);
+  vi.spyOn(f.runtime.use(adapterService), 'send').mockRejectedValue(new Error('connection lost'));
+  f.config.patch({ deniedUsers: [] });
+  await vi.waitFor(async () =>
+    expect((await (await f.app.request('/api/operations/alerts')).json()).items[0].status).toBe('unknown'),
+  );
+  expect((await (await f.app.request('/api/operations/alerts')).json()).items[0].attempts).toBe(1);
 });
 test('下线立即取消普通执行及排队，控制通道不受满队列影响，记忆维护仍可执行', async () => {
   const f = await fixture({
@@ -265,9 +356,11 @@ test('余额独立渠道失败、脱敏、未配置与缓存，不调用模型',
     settings = operationsSettingsSchema.parse({ deepseekKey: 'secret1', opencodeGoKey: 'secret2' }),
     signal = new AbortController().signal;
   const result = await query(settings, 'all', signal);
+  expect(result).toHaveLength(2);
   expect(result.find((r) => r.channel === 'deepseek')?.lines[0]).toContain('12.50');
   expect(result.find((r) => r.channel === 'opencode-go')?.status).toBe('unauthorized');
-  expect(result.find((r) => r.channel === 'mimo')?.status).toBe('unconfigured');
+  expect(result.find((r) => r.channel === 'mimo')).toBeUndefined();
+  expect(result.find((r) => r.channel === 'commandcode')).toBeUndefined();
   await query(settings, 'all', signal);
   expect(fetcher).toHaveBeenCalledTimes(2);
   expect(JSON.stringify(result)).not.toContain('secret');
@@ -291,6 +384,7 @@ test('运维设置 PATCH 仅修改显式字段，保留白名单、凭据和自�
       opencodeGoKey: 'mock-go',
       deepseekKey: 'mock-deepseek',
       glmKey: 'mock-glm',
+      commandCodeKey: 'mock-command-code',
       glmRegion: 'global',
       mimoCookie: 'mock-cookie',
       timeoutMs: 42000,
@@ -306,6 +400,7 @@ test('运维设置 PATCH 仅修改显式字段，保留白名单、凭据和自�
   expect((await patch({})).status).toBe(200);
   expect(f.config.get()).toEqual(expected);
   expect((await patch({ deepseekKey: '******' })).status).toBe(200);
+  expect((await patch({ commandCodeKey: '******' })).status).toBe(200);
   expect(f.config.get()).toEqual(expected);
   expect((await patch({ privateEnabled: 'true' })).status).toBe(400);
   expect((await patch({ unexpected: true })).status).toBe(400);
@@ -313,6 +408,61 @@ test('运维设置 PATCH 仅修改显式字段，保留白名单、凭据和自�
   expect((await patch({ deepseekKey: '' })).status).toBe(200);
   expected.operations.deepseekKey = '';
   expect(f.config.get()).toEqual(expected);
+  expect((await patch({ commandCodeKey: '' })).status).toBe(200);
+  expected.operations.commandCodeKey = '';
+  expect(f.config.get()).toEqual(expected);
+});
+
+test('Command Code 凭据在全局配置、运维配置、报警和持久日志中脱敏，掩码回存不会覆盖凭据', async () => {
+  const secret = 'fixture-command-code-sensitive-key';
+  const storedSecret = ` ${secret} `;
+  const f = await fixture({
+    operations: { commandCodeKey: storedSecret, alerts: { enabled: true, ownerId: '11111' } },
+  });
+  const globalResponse = await (await f.app.request('/api/config')).json();
+  const settingsResponse = await (await f.app.request('/api/operations/settings')).json();
+  expect(globalResponse.operations.commandCodeKey).toBe('******');
+  expect(settingsResponse.commandCodeKey).toBe('******');
+  expect(JSON.stringify([globalResponse, settingsResponse])).not.toContain(secret);
+  const blocked = await f.app.request('/api/config', {
+    method: 'PATCH',
+    body: JSON.stringify({ operations: { commandCodeKey: '******' } }),
+  });
+  expect(blocked.status).toBe(400);
+  const patched = await f.app.request('/api/operations/settings', {
+    method: 'PATCH',
+    body: JSON.stringify({ commandCodeKey: '******' }),
+  });
+  expect(patched.status).toBe(200);
+  expect(await patched.text()).not.toContain(secret);
+  expect(f.config.get().operations.commandCodeKey).toBe(storedSecret);
+  f.config.saveProfile('group:22222', { legacySession: { custom: { commandCodeKey: secret } } });
+  expect(JSON.stringify(f.config.get().profiles['group:22222']!.legacySession)).not.toContain(secret);
+  f.control.log({
+    source: 'test',
+    actor: 'fixture',
+    action: 'command-code',
+    status: 'failed',
+    message: `failure: ${secret}`,
+  });
+  expect(JSON.stringify(f.storage.state('system-control', 'logs'))).not.toContain(secret);
+  const logs = await (await f.app.request('/api/operations/logs')).text();
+  expect(logs).not.toContain(secret);
+  expect(logs).toContain('[REDACTED]');
+  f.runtime
+    .use(operationsAlertService)
+    .alert({
+      id: 'command-code-key-redaction',
+      source: 'test',
+      title: 'Command Code',
+      message: `failure: ${secret}`,
+    });
+  const alerts = await (await f.app.request('/api/operations/alerts')).json();
+  expect(alerts.items).toHaveLength(1);
+  expect(alerts.items[0].message).toContain('[REDACTED]');
+  expect(JSON.stringify(alerts)).not.toContain(secret);
+  await vi.waitFor(() => expect(f.sent).toHaveLength(1));
+  expect(f.sent[0]!.text).not.toContain(secret);
 });
 
 test('OpenCode、GLM 鉴权回退及 MiMo Cookie 渠道解析', async () => {
@@ -337,7 +487,7 @@ test('OpenCode、GLM 鉴权回退及 MiMo Cookie 渠道解析', async () => {
       'all',
       new AbortController().signal,
     );
-  expect(results.find((r) => r.channel === 'opencode-go')?.lines.join(' ')).toContain('25.0%');
+  expect(results.find((r) => r.channel === 'opencode-go')?.lines.join(' ')).toContain('剩余 75.0%');
   expect(results.find((r) => r.channel === 'glm')?.lines).toEqual(['可用余额 15 CNY']);
   expect(results.find((r) => r.channel === 'mimo')?.lines).toEqual(['可用余额 3 CNY']);
 });

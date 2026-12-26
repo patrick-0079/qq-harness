@@ -4,6 +4,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import type { PluginContext } from '@qq-harness/plugin-sdk';
+import { findStoredArchive } from '@qq-harness/domain';
 import type {
   ConfigService,
   StorageService,
@@ -42,6 +43,7 @@ import { legacyArchive, todayAccounting } from './archive-bridge.js';
 import { traceService, accessService } from '@qq-harness/domain';
 import { conversationService } from '@qq-harness/domain';
 import { systemControlService } from '@qq-harness/domain';
+import { findStoredMessage } from '@qq-harness/domain';
 import { extensionOperations } from './operations.js';
 import { onebotBridge } from './onebot-bridge.js';
 import { senderBridge } from './sender-bridge.js';
@@ -752,7 +754,7 @@ export class ExtensionHost implements ExtensionService {
           throw new Error('群协议查询必须绑定当前会话');
         if (
           args.message_id != null &&
-          (!current || !this.services.storage.messages(current).some((m) => m.id === String(args.message_id)))
+          (!current || !findStoredMessage(this.services.storage, current, String(args.message_id), true))
         )
           throw new Error('消息协议查询必须使用当前会话记录');
         return this.services.adapter.query(action, args, signal());
@@ -773,7 +775,7 @@ export class ExtensionHost implements ExtensionService {
             (key) =>
               key.startsWith('group:') &&
               this.ctx.use(accessService).allowed(key) &&
-              this.services.storage.messages(key).some((m) => m.id === mid),
+              !!findStoredMessage(this.services.storage, key, mid, true),
           );
           if (matching.length !== 1) throw new Error('表情回应目标不存在、越界或不唯一');
           chatKey = matching[0]!;
@@ -1033,9 +1035,7 @@ export class ExtensionHost implements ExtensionService {
           let image: { bytes: Uint8Array; mime: string };
           let label: string;
           if (selected[0] === 'messageId') {
-            const message = this.services.storage
-              .messages(chatKey)
-              .find((m) => m.id === String(args.messageId));
+            const message = findStoredMessage(this.services.storage, chatKey, String(args.messageId), true);
             if (!message) throw new Error('当前会话没有这条图片消息');
             this.ctx.use(accessService).assert(chatKey, message.senderId);
             const index = Number(args.imageIndex ?? 0);
@@ -1073,7 +1073,10 @@ export class ExtensionHost implements ExtensionService {
         },
       },
       'runtime-status': {
-        today: () => todayAccounting(this.services.storage.archives()),
+        today: () => {
+          const now = Date.now(), start = new Date(now); start.setHours(0,0,0,0);
+          return todayAccounting(this.services.storage.archiveUsageRows?.(start.getTime(),now) ?? this.services.storage.archives(),now);
+        },
         runtime: () => ({
           pid: String(process.pid),
           uptimeMs: process.uptime() * 1000,
@@ -1092,7 +1095,7 @@ export class ExtensionHost implements ExtensionService {
             .filter((a) => this.ctx.use(accessService).allowed(a.chatKey))
             .map((a) => legacyArchive(a)),
         readSessionFull: (archiveId: string) => {
-          const archive = this.services.storage.archives().find((a) => a.id === archiveId);
+          const archive = findStoredArchive(this.services.storage, archiveId);
           if (!archive || !this.ctx.use(accessService).allowed(archive.chatKey)) return null;
           const current = this.scope.getStore()?.chatKey;
           if (current && current !== archive.chatKey) return legacyArchive(archive);
@@ -1323,9 +1326,27 @@ export class ExtensionHost implements ExtensionService {
       session = { id: runId, chatKey, sent: [], meta: {}, messages: [] };
       this.sessions.set(runId, session);
     }
-    const storage = this.services.storage;
+    const storage = this.services.storage,
+      allowed = this.ctx.use(accessService).allowed;
+    const assertActive = () => this.ctx.assertActive();
     const visible = (message: { self: boolean; senderId: string }) =>
-      message.self || this.ctx.use(accessService).allowed(chatKey, message.senderId);
+      message.self || allowed(chatKey, message.senderId);
+    const recentVisible = (limit: number, includeSelf: boolean) => {
+      if (!storage.recentMessagePage) return storage.messages(chatKey)
+        .filter(m => visible(m) && (includeSelf || !m.self)).slice(-limit);
+      let result: import('@qq-harness/contracts').StoredMessage[] = [];
+      let beforeId: number | undefined;
+      while (result.length < limit) {
+        const batch = storage.recentMessagePage(chatKey, { beforeId, includeSelf, limit: Math.min(128, Math.max(32, limit - result.length)) });
+        if (!batch.length) break;
+        result = [...batch.filter(visible), ...result]; beforeId = batch[0]!.localId;
+      }
+      return result.slice(-limit);
+    };
+    // Availability checks only need metadata. Resolve history once when a hook or tool reads it,
+    // preserving the mutable array (and explicit replacements) throughout this context.
+    let triggerEntries: unknown;
+    let triggerEntriesResolved = false;
     const stickerLibrary = () => this.ctx.use(stickerService);
     const convert = (value: LegacyObject) => ({
       ...value,
@@ -1432,28 +1453,34 @@ export class ExtensionHost implements ExtensionService {
           return stickerLibrary().entries();
         },
       },
-      triggerEntries: storage
-        .messages(chatKey)
-        .filter((message) => !message.self && visible(message))
-        .slice(-30)
-        .map(convert),
+      get triggerEntries() {
+        if (!triggerEntriesResolved) {
+          assertActive();
+          triggerEntries = recentVisible(30, false).map(convert);
+          triggerEntriesResolved = true;
+        }
+        return triggerEntries;
+      },
+      set triggerEntries(value: unknown) {
+        triggerEntries = value;
+        triggerEntriesResolved = true;
+      },
       store: {
         recent: (key: string, options: number | { limit?: number; includeSelf?: boolean } = 30) => {
+          assertActive();
           if (key !== chatKey) throw new Error('消息读取必须绑定当前会话');
-          return storage
-            .messages(key)
-            .filter(
-              (m) => visible(m) && (typeof options === 'number' || options.includeSelf !== false || !m.self),
-            )
-            .slice(-(typeof options === 'number' ? options : (options.limit ?? 30)))
-            .map(convert);
+          const limit = Math.max(1, Math.min(2000, typeof options === 'number' ? options : (options.limit ?? 30)));
+          return recentVisible(limit, typeof options === 'number' || options.includeSelf !== false).map(convert);
         },
-        listChats: () =>
-          storage
+        listChats: () => {
+          assertActive();
+          return storage
             .chats()
-            .filter((chat) => this.ctx.use(accessService).allowed(chat.chatKey))
-            .map((chat) => chat.chatKey),
+            .filter((chat) => allowed(chat.chatKey))
+            .map((chat) => chat.chatKey);
+        },
         unread: (key: string) => {
+          assertActive();
           if (key !== chatKey) throw new Error('未读消息必须属于当前会话');
           return storage.unread(key).filter(visible).map(convert);
         },
@@ -1466,8 +1493,9 @@ export class ExtensionHost implements ExtensionService {
           storage.markRead(key, ids);
         },
         findByMid: (key: string, id: string) => {
+          assertActive();
           if (key !== chatKey) throw new Error('消息查询必须属于当前会话');
-          const message = storage.messages(key).find((m) => m.id === String(id));
+          const message = findStoredMessage(storage, key, String(id), true);
           return message && visible(message) ? convert(message) : undefined;
         },
       },
@@ -2117,10 +2145,11 @@ export class ExtensionHost implements ExtensionService {
       if (typeof input.proactive === 'boolean') session.proactive = input.proactive;
       if (Number.isInteger(input.round)) session.rounds = input.round;
       const before = session.messages.length;
-      const results = await this.legacy.skillManager.runHook(name, {
-        ...context,
-        ...input,
-      });
+      // Object spread eagerly executes triggerEntries and can decode the entire
+      // archive once per hook. Preserve lazy descriptors unless input replaces them.
+      const hookContext = Object.create(Object.getPrototypeOf(context), Object.getOwnPropertyDescriptors(context));
+      Object.defineProperties(hookContext, Object.getOwnPropertyDescriptors(input));
+      const results = await this.legacy.skillManager.runHook(name, hookContext);
       // Old presentation-only notes stay in trace storage; they are not fake
       // chat messages and are not fed back to the model as assistant output.
       if (session.messages.length > before && this.scope.getStore()?.tool) {

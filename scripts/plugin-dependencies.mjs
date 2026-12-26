@@ -23,6 +23,7 @@ const symbols = new Map();
 for (const file of [
   'packages/domain/src/index.ts',
   'packages/domain/src/containers.ts',
+  'packages/domain/src/image-generation.ts',
   'packages/extension-compat/src/service.ts',
   'plugins/snowluma-runtime/src/index.ts',
   'plugins/qq-portable/src/index.ts',
@@ -42,6 +43,7 @@ const factories = {
   'media-runtime': (m) => m.mediaRuntime(dummy),
   'sticker-tools': (m) => m.stickerTools(dummy),
   'image-studio': (m) => m.imageStudio(dummy),
+  'image-generation': (m) => m.imageGeneration(dummy),
   'html-renderer':(m)=>m.htmlRenderer(),
   'container-runtime': (m) => m.containerRuntime(),
   reminders: (m) => m.reminders(dummy),

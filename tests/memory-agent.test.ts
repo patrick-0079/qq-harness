@@ -43,6 +43,25 @@ async function boot(options: Partial<Parameters<typeof createApplication>[0]> = 
   apps.push(app);
   return app;
 }
+
+test('空闲调度一轮共享状态快照，历史任务不会按会话数重复克隆，状态读取相互隔离', async () => {
+  const app=await boot(), cfg=app.runtime.use(configService), repo=app.runtime.use(memoryRepository);
+  cfg.patch({ admissions:Array.from({length:8},(_,i)=>'group:'+String(i+1)) });
+  await new Promise(resolve=>setTimeout(resolve,50));
+  const state=repo.control() as {tasks:MemoryRequest[]};
+  state.tasks=Array.from({length:275},(_,i)=>({id:'history-'+i,chatKey:'group:1',status:'completed',origin:'user',instruction:'fixture history '.repeat(300),sourceIds:[],targetIds:[],changes:[],createdAt:Date.now()-10000,updatedAt:Date.now()-10000}));
+  repo.saveControl(state);
+  const reads=vi.spyOn(repo,'control');
+  await new Promise(resolve=>setTimeout(resolve,2200));
+  expect(reads.mock.calls.length).toBeLessThanOrEqual(8);
+  reads.mockClear();
+  const agent=app.runtime.use(memoryAgentService), status=agent.status('group:1');
+  expect(reads).toHaveBeenCalledTimes(1);
+  const original=status.stages.short.nextAt; status.stages.short.nextAt=0;
+  expect(agent.status('group:1').stages.short.nextAt).toBe(original);
+  expect(agent.requests('group:1')).toHaveLength(160);
+  expect(agent.requests('group:1')[0]!.instruction.length).toBeLessThanOrEqual(800);
+});
 export async function memoryTask(
   app: Awaited<ReturnType<typeof createApplication>>,
   id: string,
@@ -339,7 +358,7 @@ test('运行中切换人设会丢弃旧暂存结果，重排后结合新的人�
   expect((await memoryTask(app, task.id)).status).toBe('completed');
   expect(agent.persona('group:1')).toBe('勇敢的初始人设');
   expect(model).toHaveBeenCalledTimes(2);
-  expect(JSON.stringify(model.mock.calls[1]![0])).toContain('勇敢的初始人设');
+  expect(JSON.stringify(model.mock.calls[1]![0])).not.toContain('勇敢的初始人设');
   expect(agent.list('group:1').some((r) => r.text === '不能污染新的人设')).toBe(false);
 });
 
@@ -394,7 +413,7 @@ test('兼容文本被遗忘后，读取不会回退旧文件而复活原文', as
   });
 });
 
-test('演进人设只替换角色内容，保留提示词模板、附加规则和后续兼容输入', async () => {
+test('演进记忆不替换管理员人设、提示词模板、附加规则及兼容输入', async () => {
   let compatibilityRole = '';
   const app = await boot({
     plugins: [
@@ -446,9 +465,9 @@ test('演进人设只替换角色内容，保留提示词模板、附加规则�
   });
   expect((await app.runtime.wait(run.id)).status).toBe('completed');
   const system = model.mock.calls.at(-1)![0][0]!.content;
-  expect(system).toContain('演进后的自我认知');
-  expect(system).toContain('模板约束：测试助手；角色=演进后的自我认知');
+  expect(system).not.toContain('演进后的自我认知');
+  expect(system).toContain('模板约束：测试助手；角色=最初的人设');
   expect(system).toContain('管理员附加规则必须保留');
-  expect(compatibilityRole).toBe('演进后的自我认知');
+  expect(compatibilityRole).toBe('最初的人设');
   expect(agent.persona('group:1')).toBe('演进后的自我认知');
 });

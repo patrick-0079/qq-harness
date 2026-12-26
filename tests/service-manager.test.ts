@@ -37,6 +37,7 @@ function fixture() {
     path.join(root, 'var/production/config.json'),
     JSON.stringify({
       model: { apiKey: 'fixture-model-key' },
+      imageGeneration: { accessKey: 'fixture-image-access-key', secretKey: 'fixture-image-secret-key' },
       onebot: { accessToken: 'fixture-ws-key', httpAccessToken: 'fixture-http-key' },
     }),
   );
@@ -201,7 +202,7 @@ test('组件操作经认证 API，错误正文与私密状态不会泄漏，接�
   expect(status).toMatchObject({ ready: false, apiError: expect.any(String) });
   expect(JSON.stringify(status)).not.toContain('fixture-model-key');
 });
-test('日志尾部有界读取并隐藏控制台/模型/双 OneBot 令牌', () => {
+test('日志尾部有界读取并隐藏控制台/模型/生图/双 OneBot 凭据', () => {
   const f = fixture();
   const file = path.join(f.root, 'events.log');
   fs.writeFileSync(file, 'first\nsecond\nthird\n');
@@ -211,9 +212,12 @@ test('日志尾部有界读取并隐藏控制台/模型/双 OneBot 令牌', () =
     'fixture-model-key',
     'fixture-ws-key',
     'fixture-http-key',
+    'fixture-image-access-key',
+    'fixture-image-secret-key',
+    'https://example.test/?AccessKey=unlisted-image&Signature=unlisted-signature',
     'Bearer another-secret',
   ].join('\n');
-  expect(sanitize(text, f.root)).not.toMatch(/fixture-|another-secret/);
+  expect(sanitize(text, f.root)).not.toMatch(/fixture-|another-secret|unlisted-image|unlisted-signature/);
   expect(
     liveEnvironment(f.root, { HARNESS_DATA_DIR: 'incorrect', HARNESS_ALLOWED_CHATS: 'group:999' }),
   ).toMatchObject({
@@ -372,4 +376,18 @@ test('启动明确选择扩展版本并覆盖遗留根，拒绝工程外与相�
  expect(liveEnvironment(root,{HARNESS_V2_EXTENSION_ROOT:'old'}).HARNESS_V2_EXTENSION_ROOT).toBe(path.join(root,'extensions-v2'));
  const selected=path.join(root,'var/extension-releases/accepted');fs.mkdirSync(selected,{recursive:true});fs.writeFileSync(file,JSON.stringify({...raw,extensionDirectory:selected}));expect(liveEnvironment(root).HARNESS_V2_EXTENSION_ROOT).toBe(selected);
  fs.writeFileSync(file,JSON.stringify({...raw,extensionDirectory:path.join(root,'outside')}));expect(()=>loadLaunch(root)).toThrow('扩展版本');
+});
+
+test('PM2 内存阈值可配置，默认1GiB、0关闭，非法数值拒绝', () => {
+  const { root } = fixture(), file = path.join(root, 'var/production/launch.json');
+  const original = JSON.parse(fs.readFileSync(file, 'utf8'));
+  expect(loadLaunch(root).pm2MaxMemoryMiB).toBe(1024);
+  for (const pm2MaxMemoryMiB of [0, 2048]) {
+    fs.writeFileSync(file, JSON.stringify({ ...original, pm2MaxMemoryMiB }));
+    expect(loadLaunch(root).pm2MaxMemoryMiB).toBe(pm2MaxMemoryMiB);
+  }
+  for (const pm2MaxMemoryMiB of [-1, 1.5, 40000, '2048']) {
+    fs.writeFileSync(file, JSON.stringify({ ...original, pm2MaxMemoryMiB }));
+    expect(() => loadLaunch(root)).toThrow('pm2MaxMemoryMiB');
+  }
 });

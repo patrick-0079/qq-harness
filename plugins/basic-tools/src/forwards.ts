@@ -4,7 +4,7 @@ import {
   type StoredMessage,
   type MessageSegment,
 } from '@qq-harness/contracts';
-import type { AdapterService, StorageService } from '@qq-harness/domain';
+import { findStoredMessage, type AdapterService, type StorageService } from '@qq-harness/domain';
 const obj = (value: unknown): Record<string, any> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, any>) : {};
 export const forwardId = (data: unknown): string => {
@@ -80,7 +80,7 @@ export async function fetchForwardRoot(
     const next = String(reply?.data.id ?? '');
     if (!next) break;
     mid = next;
-    stored = storage.messages(root.chatKey).find((m) => m.id === mid);
+    stored = findStoredMessage(storage, root.chatKey, mid, true);
   }
   // Older NapCat versions accept a positive QQ message ID directly. SnowLuma
   // treats negative hashes as resource IDs and returns misleading empty payloads.

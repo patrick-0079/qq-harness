@@ -43,6 +43,7 @@ export function CatalogManager({ mode = 'texts' }: { mode?: 'texts' | 'providers
               ? { text: row.text }
               : {
                   baseUrl: row.baseUrl,
+                  proxyUrl: row.proxyUrl ?? '',
                   currency: row.currency,
                   models: row.models.join('\n'),
                   priceInputPerM: String(row.priceInputPerM ?? ''),
@@ -228,6 +229,7 @@ export function CatalogManager({ mode = 'texts' }: { mode?: 'texts' | 'providers
                       id: editing.id,
                       name: editing.name,
                       baseUrl: editing.baseUrl,
+                      proxyUrl: editing.proxyUrl?.trim() || undefined,
                       models: (editing.models ?? '')
                         .split('\n')
                         .map((v) => v.trim())
@@ -274,6 +276,15 @@ export function CatalogManager({ mode = 'texts' }: { mode?: 'texts' | 'providers
                     type="url"
                     value={editing.baseUrl}
                     onChange={(e) => change('baseUrl', e.target.value)}
+                  />
+                </label>
+                <label>
+                  渠道代理地址（可留空）
+                  <input
+                    type="url"
+                    placeholder="http://127.0.0.1:7897"
+                    value={editing.proxyUrl ?? ''}
+                    onChange={(e) => change('proxyUrl', e.target.value)}
                   />
                 </label>
                 <label>

@@ -297,7 +297,7 @@ test('未读筛选返回最新入站未读，内置目录用QQ来源标记区分
   expect(catalog.find((t) => t.id === 'web_fetch')?.builtinQQ).toBe(false);
 });
 test('缺失/未知的扩展类型在预览阶段拒绝，不写入安装目录', async () => {
-  const { app, request } = await boot();
+  const { request } = await boot();
   for (const manifest of [{ id: 'bad' }, { id: 'bad', type: 'unknown' }]) {
     const response = await request('/api/extensions/import?dry=1', {
       files: [

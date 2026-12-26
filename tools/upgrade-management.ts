@@ -2,7 +2,7 @@ import { acquireDataLock } from '../apps/server/src/lock.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { DatabaseSync, backup } from 'node:sqlite';
 import { configSchema, type HarnessConfig } from '@qq-harness/contracts';
 import { readJson, writeJsonAtomic } from '@qq-harness/files';

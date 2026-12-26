@@ -536,6 +536,7 @@ test("模型能力串行改写请求/响应/用量，拒绝参数只建议重试
     usage: { input: 4, output: 2 },
     rawUsage: { prompt_tokens: 4, completion_tokens: 2 },
     extraUsage: { reasoningTokens: 7 },
+    billing: { providerId: "", model: "mock", currency: "USD", cost: null },
   });
   expect(requests).toHaveLength(2);
   expect(requests[0]).toMatchObject({ rejected: true, order: "one" });

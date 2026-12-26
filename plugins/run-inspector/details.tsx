@@ -2,6 +2,7 @@ import { Action } from '@qq-harness/client-sdk';
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Drawer, useHost } from '@qq-harness/client-sdk';
+import { hydrateTraceAttachments } from './export.js';
 import {
   runStatusLabel,
   textContent,
@@ -9,11 +10,11 @@ import {
   type RunTraceEvent,
   type ContentPart,
   type Archive,
+  isTraceAttachment,
+  type TraceAttachment,
 } from '@qq-harness/contracts';
 const object = (value: unknown): Record<string, unknown> =>
-  value && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
+  value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 const labels: Record<string, string> = {
   arguments: '调用参数',
   args: '已解析参数',
@@ -35,6 +36,33 @@ const labels: Record<string, string> = {
   messageIds: '消息 ID',
   note: '说明',
 };
+function Attachment({ value }: { value: TraceAttachment }) {
+  const host = useHost(), [open, setOpen] = useState(false), [notice, setNotice] = useState('');
+  const image = /^image\/(?:png|jpeg|gif|webp)$/.test(value.mime);
+  const preview = useQuery({
+    queryKey: ['run-inspector', 'attachment', value.url, image ? 'image' : 'text'],
+    queryFn: async ({ signal }) => (await host.api.blob(value.url, {
+      signal, ...(image ? {} : { headers: { Range: 'bytes=0-65535' } }),
+    })).text(),
+    enabled: open,
+  });
+  return <div className="trace-attachment">
+    <p>{value.mime} · {(value.bytes / 1024).toFixed(1)} KiB · 已去重保存</p>
+    <div className="row">
+      <Action onClick={() => setOpen(!open)}>{open ? '收起附件' : image ? '查看图片' : '预览原文'}</Action>
+      <Action onClick={() => void host.api.blob(value.url).then(blob => {
+        const url = URL.createObjectURL(blob), a = document.createElement('a');
+        a.href = url; a.download = value.digest + '.txt'; a.click(); URL.revokeObjectURL(url);
+      }).catch(() => setNotice('附件下载失败'))}>下载原始数据</Action>
+    </div>
+    {notice && <span>{notice}</span>}
+    {open && (preview.error ? <p>附件读取失败</p> : !preview.data ? <p>正在读取附件…</p> :
+      image && /^data:image\/(?:png|jpeg|gif|webp);base64,/.test(preview.data)
+        ? <img className="detail-media" src={preview.data} alt="本轮模型图片输入" />
+        : <pre className="detail-text">{preview.data}{value.bytes > 65536 ? '\n（预览前 64 KiB，完整内容可下载）' : ''}</pre>)}
+  </div>;
+}
+
 function Value({ value, depth = 0 }: { value: unknown; depth?: number }) {
   if (value == null) return <span className="muted">无</span>;
   if (typeof value === 'string') {
@@ -62,7 +90,9 @@ function Value({ value, depth = 0 }: { value: unknown; depth?: number }) {
       </div>
     );
   const item = object(value);
+  if (isTraceAttachment(item)) return <Attachment value={item} />;
   if (item.type === 'image_url') {
+    if (isTraceAttachment(object(item.image_url).url)) return <Attachment value={object(item.image_url).url as TraceAttachment} />;
     const url = String(object(item.image_url).url ?? '');
     return /^data:image\/(?:png|jpeg|gif|webp);base64,/.test(url) ? (
       <img className="detail-media" src={url} alt="本轮模型图片输入" />
@@ -79,12 +109,10 @@ function Value({ value, depth = 0 }: { value: unknown; depth?: number }) {
           {String(item.role)}
           {item.tool_call_id ? <small> · {String(item.tool_call_id)}</small> : null}
         </div>
-        {Array.isArray(item.content) ? (
+        {Array.isArray(item.content) || isTraceAttachment(item.content) ? (
           <Value value={item.content} depth={depth + 1} />
         ) : (
-          <div className="detail-text">
-            {textContent(item.content as string | ContentPart[] | null)}
-          </div>
+          <div className="detail-text">{textContent(item.content as string | ContentPart[] | null)}</div>
         )}
         {item.tool_calls ? <Value value={item.tool_calls} depth={depth + 1} /> : null}
       </div>
@@ -169,7 +197,8 @@ export function RunDetails({
 }) {
   const host = useHost(),
     [tab, setTab] = useState('timeline'),
-    [notice, setNotice] = useState('');
+    [notice, setNotice] = useState(''),
+    [exporting, setExporting] = useState(false);
   const { data, error } = useQuery({
     queryKey: ['run-inspector', 'detail', id],
     queryFn: ({ signal }) =>
@@ -185,31 +214,42 @@ export function RunDetails({
           : events.filter((e) => e.kind !== 'tool.result');
   const content = (
     <>
-      <div className="run-detail-meta">
-        <span className="run-detail-id">
-          对话 ID：<code title={id}>{id}</code>
-        </span>
-        <Action
-          onClick={() =>
-            void navigator.clipboard
-              .writeText(id)
-              .then(() => setNotice('对话ID已复制'))
-              .catch(() => setNotice('复制失败，请选中ID复制'))
-          }
-        >
-          复制对话ID
-        </Action>
-      </div>
       <div className="run-detail-summary">
-        <span className="pill">{data ? runStatusLabel(data.status) : '加载中'}</span>
-        {data ? (
+        <span className="pill">
+          {data || fallback ? runStatusLabel((data ?? fallback)!.status) : '加载中'}
+        </span>
+        {data || fallback ? (
           <span>
-            {new Date(data.startedAt).toLocaleString()} ·{' '}
-            {((data.endedAt ?? Date.now()) - data.startedAt) / 1000} 秒
+            {new Date((data ?? fallback)!.startedAt).toLocaleString()} ·{' '}
+            {(((data ?? fallback)!.endedAt ?? Date.now()) - (data ?? fallback)!.startedAt) / 1000} 秒
           </span>
         ) : null}
+        {fallback && <span>发送 {fallback.sent} 条</span>}
         {notice && <span role="status">{notice}</span>}
       </div>
+      <details className="run-identifiers">
+        <summary>运行标识与用量</summary>
+        <div className="run-detail-meta">
+          <span className="run-detail-id">
+            对话 ID：<code title={id}>{id}</code>
+          </span>
+          <Action
+            onClick={() =>
+              void navigator.clipboard
+                .writeText(id)
+                .then(() => setNotice('对话ID已复制'))
+                .catch(() => setNotice('复制失败，请选中ID复制'))
+            }
+          >
+            复制对话ID
+          </Action>
+        </div>
+        {fallback && (
+          <p className="muted">
+            输入 Token {fallback.usage.input} · 输出 Token {fallback.usage.output}
+          </p>
+        )}
+      </details>
       <div className="run-detail-toolbar">
         <div className="tabs" role="tablist">
           {Object.entries({
@@ -225,10 +265,12 @@ export function RunDetails({
         </div>
         <Action
           aria-label="导出完整记录"
-          disabled={!data}
+          disabled={!data || exporting}
           onClick={() => {
+            setExporting(true);
+            void hydrateTraceAttachments(data, async url => (await host.api.blob(url)).text()).then(full => {
             const url = URL.createObjectURL(
-              new Blob([JSON.stringify(data, null, 2)], {
+              new Blob([JSON.stringify(full, null, 2)], {
                 type: 'application/json',
               }),
             );
@@ -237,6 +279,7 @@ export function RunDetails({
             a.download = `run-${id}.json`;
             a.click();
             URL.revokeObjectURL(url);
+            }).catch(() => setNotice('导出失败，请重试')).finally(() => setExporting(false));
           }}
         >
           导出

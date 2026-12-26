@@ -1,4 +1,4 @@
-import { Action } from '@qq-harness/client-sdk';
+import { Action, RecoverySettings } from '@qq-harness/client-sdk';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
@@ -253,7 +253,9 @@ export function QqPortablePage() {
           </div>
           <div className="qq-directory-footer">
             <p>使用不同的绝对目录，避免与日常 QQ 共用数据。</p>
-            <Action disabled={busy || current?.owned || !dirty}>保存便携 QQ 设置</Action>
+            <RecoverySettings value={draft} status={current?.recovery}
+              onChange={patch => { setDraft({ ...draft, ...patch }); setDirty(true); }} />
+            <Action disabled={busy || !dirty}>保存便携 QQ 设置</Action>
           </div>
         </form>
       )}

@@ -1,15 +1,72 @@
-import { Action } from '@qq-harness/client-sdk';
+import { Action, ModelPicker, ModelConnectionTest } from '@qq-harness/client-sdk';
 import { Markdown } from '@qq-harness/client-sdk';
 import { Toggle } from '@qq-harness/client-sdk';
-import { MediaOptions, StickerOptions, ImageStudioOptions } from './features.js';
+import { MediaOptions, StickerOptions } from './features.js';
 import { BehaviorForm } from './behavior.js';
 import { ToolManager } from './tools.js';
-import { dialogs, confirmDiscardChanges, PluginBoundary } from '@qq-harness/client-sdk';
+import { dialogs, PluginBoundary } from '@qq-harness/client-sdk';
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { useHost, useUnsavedChanges, type SlotProps } from '@qq-harness/client-sdk';
+import {
+  useHost,
+  useHostVersion,
+  useUnsavedChanges,
+  ConversationSettingsProvider,
+  type SlotProps,
+} from '@qq-harness/client-sdk';
 import type { ChatSettings, PublicConfig, MemorySchedule } from '@qq-harness/contracts';
 const enc = encodeURIComponent;
+function FallbackModels({
+  value,
+  onChange,
+  label,
+  disabled,
+}: {
+  value: ChatSettings['modelSelection']['fallbacks'];
+  onChange: (value: ChatSettings['modelSelection']['fallbacks']) => void;
+  label: string;
+  disabled?: boolean;
+}) {
+  const [text, setText] = useState(value.map((item) => `${item.providerId}|${item.model}`).join('\n'));
+  const [focused, setFocused] = useState(false);
+  useEffect(() => {
+    if (!focused) setText(value.map((item) => `${item.providerId}|${item.model}`).join('\n'));
+  }, [value, focused]);
+  return (
+    <label>
+      {label}
+      <textarea
+        disabled={disabled}
+        value={text}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
+        onChange={(e) => {
+          setText(e.target.value);
+          onChange(
+            e.target.value
+              .split('\n')
+              .map((line) => line.trim())
+              .filter(Boolean)
+              .map((line) => {
+                const separator = line.indexOf('|');
+                return separator < 0
+                  ? { providerId: '', model: line }
+                  : { providerId: line.slice(0, separator).trim(), model: line.slice(separator + 1).trim() };
+              }),
+          );
+        }}
+      />
+    </label>
+  );
+}
+const builtinSections = {
+  persona: '人设与提示词',
+  model: '模型',
+  memory: '记忆',
+  chat: '聊天策略',
+  tools: '工具与技能',
+  sticker: '表情',
+};
 export function MemoryScheduleForm({ chatKey }: { chatKey?: string }) {
   const host = useHost(),
     [dirty, setDirty] = useState(false),
@@ -119,13 +176,14 @@ export function ChatSettingsPanel({
   initialSection = 'persona',
   memoryOnly = false,
 }: SlotProps & { initialSection?: string; memoryOnly?: boolean }) {
+  useHostVersion();
   const host = useHost(),
     chatKey = String(context.chatKey),
     global = chatKey === 'default';
   const [draft, setDraft] = useState<ChatSettings>(),
     [dirty, setDirty] = useState(false),
     [notice, setNotice] = useState(''),
-    [section, setSection] = useState(initialSection);
+    [selectedSection, setSection] = useState(initialSection);
   useUnsavedChanges(dirty);
   const query = useQuery({
     queryKey: ['console-chats', 'settings', chatKey],
@@ -147,7 +205,12 @@ export function ChatSettingsPanel({
     if (!dirty) setDraft(query.data);
   }, [query.data, dirty]);
   const extensionSections = host.listSlot('conversation.detail.settings');
-  const extensionSection = extensionSections.find((s) => s.value.id === section);
+  const extensionSection = extensionSections.find((s) => s.value.id === selectedSection);
+  const section =
+    Object.hasOwn(builtinSections, selectedSection) || extensionSection ? selectedSection : 'persona';
+  useEffect(() => {
+    if (selectedSection !== section) setSection(section);
+  }, [selectedSection, section]);
   if (!draft) return <p>{query.error?.message ?? '加载设置…'}</p>;
   const change = (patch: Partial<ChatSettings>) => {
     setDraft({ ...draft, ...patch });
@@ -180,15 +243,7 @@ export function ChatSettingsPanel({
   return (
     <div className="chat-settings">
       <div className="settings-index" aria-label="会话设置分区" hidden={memoryOnly}>
-        {Object.entries({
-          persona: '人设与提示词',
-          model: '模型',
-          memory: '记忆',
-          chat: '聊天策略',
-          tools: '工具与技能',
-          sticker: '表情',
-          images: '图片工坊',
-        }).map(([id, title]) => (
+        {Object.entries(builtinSections).map(([id, title]) => (
           <Action
             type="button"
             key={id}
@@ -219,7 +274,11 @@ export function ChatSettingsPanel({
             key={extensionSection.owner + '/' + section + '/' + chatKey}
             name={extensionSection.owner}
           >
-            <extensionSection.value.component context={context} />
+            <ConversationSettingsProvider
+              value={{ chatKey, settings: draft, config: cfg, changeSettings: change }}
+            >
+              <extensionSection.value.component context={context} />
+            </ConversationSettingsProvider>
           </PluginBoundary>
         ) : null}
         <small>
@@ -230,6 +289,17 @@ export function ChatSettingsPanel({
         {section === 'memory' ? (
           <>
             <MemoryScheduleForm chatKey={global ? undefined : chatKey} />
+            <label className="toggle-row">
+              被 @ 时自动带入触发者记忆
+              <Toggle
+                checked={draft.memoryMentionRecall}
+                onChange={(e) => change({ memoryMentionRecall: e.target.checked })}
+              />
+            </label>
+            <small>
+              默认关闭。仅真实 @
+              机器人时带入触发者本人及其在当前群的少量高质量纯文本记忆；拍一拍、关键词及普通消息不触发。
+            </small>
             <h3 className="settings-divider">整理模型</h3>
             <label className="toggle-row">
               跟随会话聊天模型
@@ -246,43 +316,55 @@ export function ChatSettingsPanel({
               />
             </label>
             {!draft.memoryModel.useChatModel ? (
-              <div className="form-grid">
+              <>
+                <div className="form-grid">
+                  <ModelPicker
+                    providers={cfg?.providers ?? []}
+                    value={draft.memoryModel}
+                    providerLabel="记忆整理渠道"
+                    modelLabel="记忆整理模型"
+                    defaultProviderId={
+                      draft.modelSelection.providerId || cfg?.defaults.modelSelection.providerId
+                    }
+                    onChange={(value) => change({ memoryModel: { ...draft.memoryModel, ...value } })}
+                  />
+                </div>
+                <ModelConnectionTest
+                  value={{
+                    ...draft.memoryModel,
+                    providerId:
+                      draft.memoryModel.providerId ||
+                      draft.modelSelection.providerId ||
+                      cfg?.defaults.modelSelection.providerId ||
+                      '',
+                  }}
+                  disabled={!draft.memoryModel.model.trim()}
+                  label="测试记忆模型连通性"
+                />
                 <label>
-                  记忆整理渠道
+                  记忆整理备用模型策略
                   <select
-                    value={draft.memoryModel.providerId}
+                    value={draft.memoryModel.fallbackMode}
                     onChange={(e) =>
                       change({
                         memoryModel: {
                           ...draft.memoryModel,
-                          providerId: e.target.value,
+                          fallbackMode: e.target.value as 'inherit' | 'override',
                         },
                       })
                     }
                   >
-                    <option value="">全局默认渠道</option>
-                    {cfg?.providers.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
+                    <option value="inherit">继承聊天备用模型</option>
+                    <option value="override">单独设置（空列表关闭）</option>
                   </select>
                 </label>
-                <label>
-                  记忆整理模型
-                  <input
-                    value={draft.memoryModel.model}
-                    onChange={(e) =>
-                      change({
-                        memoryModel: {
-                          ...draft.memoryModel,
-                          model: e.target.value,
-                        },
-                      })
-                    }
-                  />
-                </label>
-              </div>
+                <FallbackModels
+                  label="记忆备用模型（按顺序，每行 渠道ID|模型ID）"
+                  disabled={draft.memoryModel.fallbackMode === 'inherit'}
+                  value={draft.memoryModel.fallbacks}
+                  onChange={(fallbacks) => change({ memoryModel: { ...draft.memoryModel, fallbacks } })}
+                />
+              </>
             ) : null}
             <label>
               笔记最长保留天数
@@ -350,29 +432,14 @@ export function ChatSettingsPanel({
         {section === 'model' && (
           <div className="form-stack">
             <div className="form-grid">
-              <label>
-                模型渠道
-                <select
-                  value={draft.modelSelection.providerId}
-                  onChange={(e) => model({ providerId: e.target.value })}
-                >
-                  <option value="">默认渠道</option>
-                  {cfg?.providers.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                主模型
-                <input
-                  aria-label="会话主模型"
-                  value={draft.modelSelection.model}
-                  placeholder="留空使用默认模型"
-                  onChange={(e) => model({ model: e.target.value })}
-                />
-              </label>
+              <ModelPicker
+                providers={cfg?.providers ?? []}
+                value={draft.modelSelection}
+                modelLabel="会话主模型"
+                defaultProviderId={cfg?.defaults.modelSelection.providerId}
+                defaultModel={cfg?.defaults.modelSelection.model || cfg?.model.model}
+                onChange={model}
+              />
               <label>
                 单次请求超时（毫秒）
                 <input
@@ -430,28 +497,25 @@ export function ChatSettingsPanel({
                 </select>
               </label>
             </div>
-            <label>
-              备选模型（按顺序，每行 渠道ID|模型ID；渠道留空使用默认）
-              <textarea
-                value={draft.modelSelection.fallbacks.map((f) => `${f.providerId}|${f.model}`).join('\n')}
-                onChange={(e) =>
-                  model({
-                    fallbacks: e.target.value
-                      .split('\n')
-                      .filter(Boolean)
-                      .map((line) => {
-                        const p = line.indexOf('|');
-                        return p < 0
-                          ? { providerId: '', model: line }
-                          : {
-                              providerId: line.slice(0, p),
-                              model: line.slice(p + 1),
-                            };
-                      }),
-                  })
-                }
-              />
-            </label>
+            <ModelConnectionTest value={draft.modelSelection} label="测试聊天模型连通性" />
+            {!global && (
+              <label>
+                聊天备用模型策略
+                <select
+                  value={draft.modelSelection.fallbackMode}
+                  onChange={(e) => model({ fallbackMode: e.target.value as 'inherit' | 'override' })}
+                >
+                  <option value="inherit">继承默认备用模型</option>
+                  <option value="override">单独设置（空列表关闭）</option>
+                </select>
+              </label>
+            )}
+            <FallbackModels
+              label="备选模型（按顺序，每行 渠道ID|模型ID；渠道留空使用默认）"
+              disabled={!global && draft.modelSelection.fallbackMode === 'inherit'}
+              value={draft.modelSelection.fallbacks}
+              onChange={(fallbacks) => model({ fallbacks })}
+            />
             <MediaOptions draft={draft} change={change} />
           </div>
         )}
@@ -606,7 +670,6 @@ export function ChatSettingsPanel({
           </div>
         )}
         {section === 'sticker' ? <StickerOptions draft={draft} config={cfg} change={change} /> : null}
-        {section === 'images' ? <ImageStudioOptions draft={draft} config={cfg} change={change} /> : null}
         {section === 'tools' && (
           <>
             <ToolManager chatKey={chatKey} />

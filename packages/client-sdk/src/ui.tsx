@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useEffect,
   useState,
   type InputHTMLAttributes,
@@ -8,8 +10,7 @@ import {
 } from 'react';
 import { ConfigProvider, Switch, Checkbox, Button, theme } from 'antd';
 import zhCN from 'antd/es/locale/zh_CN.js';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+const MarkdownContent = lazy(() => import('./markdown-content.js'));
 export function DesignProvider({ children }: { children: ReactNode }) {
   const [dark, setDark] = useState(() => document.documentElement.dataset.theme === 'dark');
   useEffect(() => {
@@ -109,18 +110,9 @@ export function Selection({ checked, defaultChecked, disabled, onChange, ...prop
 export function Markdown({ children }: { children: string }) {
   return (
     <div className="markdown-preview">
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        components={{
-          a: ({ children, ...props }) => (
-            <a {...props} target="_blank" rel="noopener noreferrer">
-              {children}
-            </a>
-          ),
-        }}
-      >
-        {children}
-      </ReactMarkdown>
+      <Suspense fallback={<div style={{ whiteSpace: 'pre-wrap' }}>{children}</div>}>
+        <MarkdownContent>{children}</MarkdownContent>
+      </Suspense>
     </div>
   );
 }

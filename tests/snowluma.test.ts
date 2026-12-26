@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { createApplication } from '../apps/server/src/app.js';
 import { snowlumaService } from '@qq-harness/snowluma-runtime';
 import { isPortOpen } from '../plugins/snowluma-runtime/src/runtime.js';
@@ -70,6 +70,7 @@ async function until(get: () => Promise<boolean>) {
 test('SnowLuma 插件默认只读，演示配置和未同意协议时禁止启动', async () => {
   const f = await boot(false);
   expect((await f.runtime.status()).phase).toBe('unconfigured');
+  expect((await f.request('/status-command/install', { method: 'POST' })).status).toBe(409);
   expect(f.runtime.getSettings()).toMatchObject({
     mode: 'external',
     autoStart: false,
@@ -108,7 +109,13 @@ test('托管启动互斥、状态区分登录、日志脱敏、设置持久化�
     onebotConnected: false,
     hookAutoLoad: true,
   });
-  expect((await f.request('/settings', { method: 'PATCH', body: '{"autoStart":true}' })).status).toBe(409);
+  expect((await f.request('/settings', { method: 'PATCH', body: '{"autoStart":true}' })).status).toBe(200);
+  expect((await f.request('/settings', { method: 'PATCH', body: JSON.stringify({
+    statusCommand: { enabled: false, text: '运行中修改 #sl 文案' },
+  }) })).status).toBe(200);
+  expect(f.runtime.getSettings().statusCommand).toEqual({ enabled: false, text: '运行中修改 #sl 文案' });
+  expect((await f.request('/status-command/install', { method: 'POST' })).status).toBe(409);
+  expect((await f.request('/settings', { method: 'PATCH', body: '{"directory":""}' })).status).toBe(409);
   await until(async () => f.runtime.logs().some((line) => line.text.includes('[REDACTED]')));
   const logs = JSON.stringify(await (await f.request('/logs')).json());
   expect(logs).not.toContain('test-fixture-secret');
@@ -163,4 +170,34 @@ test('启动被卸载或停止打断时不能留下迟到进程，安装目录�
   release();
   const next = lockInstallation(f.packageDir, path.join(f.directory, 'locks'));
   next();
+});
+
+test('SnowLuma 随后端插件恢复自动启动，手动停止后重载保持暂停', async () => {
+  const f = await boot();
+  f.runtime.configure({ directory: f.packageDir, mode: 'managed', acceptEula: true, acceptPrivacy: true,
+    autoStart: true, autoRestart: true, retryDelayMs: 1000, maxConsecutiveFailures: 2 });
+  await f.app.runtime.setEnabled('snowluma-runtime', false);
+  await f.app.runtime.setEnabled('snowluma-runtime', true);
+  const next = f.app.runtime.use(snowlumaService);
+  await until(async () => (await next.status()).webuiReady);
+  expect((await next.status()).owned).toBe(true);
+  await next.stop();
+  await f.app.runtime.setEnabled('snowluma-runtime', false);
+  await f.app.runtime.setEnabled('snowluma-runtime', true);
+  await new Promise(resolve => setTimeout(resolve, 1100));
+  expect(await isPortOpen('127.0.0.1', f.port)).toBe(false);
+  expect((await f.app.runtime.use(snowlumaService).status()).recovery?.suspended).toBe(true);
+});
+
+test('SnowLuma 连续异常退出按上限重试，退出锁释放后可重新配置', async () => {
+  const f = await boot();
+  fs.writeFileSync(path.join(f.packageDir, 'index.mjs'), 'setTimeout(() => process.exit(23), 100);');
+  f.runtime.configure({ directory: f.packageDir, mode: 'managed', acceptEula: true, acceptPrivacy: true,
+    autoStart: true, autoRestart: true, retryDelayMs: 1000, maxConsecutiveFailures: 2 });
+  await vi.waitFor(async () => expect((await f.runtime.status()).recovery?.exhausted).toBe(true), { timeout: 6000 });
+  expect(f.runtime.logs().filter(line => line.text.includes('已启动本插件'))).toHaveLength(2);
+  await new Promise(resolve => setTimeout(resolve, 1100));
+  expect((await f.runtime.status()).owned).toBe(false);
+  expect(f.runtime.logs().filter(line => line.text.includes('已启动本插件'))).toHaveLength(2);
+  f.runtime.configure({ autoStart: false, autoRestart: false });
 });
