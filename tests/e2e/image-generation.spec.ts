@@ -1,5 +1,14 @@
 import { expect, test } from '@playwright/test';
+import path from 'node:path';
 import sharp from 'sharp';
+
+test('图片服务运行验收包中的代码，演示数据独立存放', async ({ request }) => {
+  const service = await (await request.get('/api/image-generation/service')).json();
+  expect(service.ready).toBe(true);
+  expect(service.directory).toBe(path.resolve(process.env.HARNESS_E2E_RELEASE ?? '.', 'image-console'));
+  expect(path.basename(service.dataDirectory)).toBe('mock-console');
+  expect(service.dataDirectory.startsWith(service.directory + path.sep)).toBe(false);
+});
 
 test('chat persona image uploads, previews, selects from this chat, persists and clears without enabling generation', async ({
   page,

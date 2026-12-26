@@ -6,6 +6,8 @@ import { writeJsonAtomic } from '@qq-harness/files';
 import { promoteRelease, restoreRelease, checkCandidate } from '../tools/promote-release.js';
 import { hashes, sourceFingerprint, requiredChecks, sha } from '../tools/release-files.js';
 import { acquireDataLock } from '../apps/server/src/lock.js';
+import { copyImageRuntime } from '../tools/package-image-console.js';
+import { consolePaths } from '../plugins/image-generation/src/console.js';
 const roots: string[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) {
@@ -27,6 +29,12 @@ function fixture() {
   for (const [file, text] of Object.entries({
     'server/main.mjs': 'export const fixture=true;',
     'console/index.html': '<p>已验收</p>',
+    'image-console/src/server.js': 'export const fixture=true;',
+    'image-console/public/index.html': '<p>Image Console</p>',
+    'image-console/package.json': '{}',
+    'image-console/package-lock.json': '{}',
+    'image-console/node_modules/sharp/package.json': '{}',
+    'image-console/node_modules/undici/package.json': '{}',
   })) {
     const target = path.join(candidate, file);
     fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -90,6 +98,9 @@ test('正式版本切换先预览，锁定停机数据、保留启动配置，�
   };
   expect(applied.applied).toBe(true);
   expect(fs.readFileSync(path.join(applied.release, 'server/main.mjs'), 'utf8')).toContain('fixture');
+  expect(fs.readFileSync(path.join(applied.release, 'image-console/public/index.html'), 'utf8')).toContain(
+    'Image Console',
+  );
   expect(JSON.parse(fs.readFileSync(path.join(f.data, 'launch.json'), 'utf8'))).toMatchObject({
     token: '',
     custom: '保留字段',
@@ -99,6 +110,75 @@ test('正式版本切换先预览，锁定停机数据、保留启动配置，�
   restoreRelease(f.root, applied.backup, true);
   expect(fs.readFileSync(path.join(f.data, 'launch.json'), 'utf8')).toBe(f.bytes);
   expect(fs.existsSync(f.candidate)).toBe(true);
+});
+
+test('图片服务仅复制运行文件，拒绝覆盖已有目录或向发布目录写入', () => {
+  const f = fixture(),
+    source = path.join(f.root, 'image-console');
+  for (const file of [
+    'src/server.js',
+    'public/app.js',
+    'public/index.html',
+    'public/style.css',
+    'package.json',
+    'package-lock.json',
+    'src/.env',
+    '.env',
+    'data/config.json',
+    'node_modules/pkg/index.js',
+    'test/smoke.js',
+  ]) {
+    fs.mkdirSync(path.dirname(path.join(source, file)), { recursive: true });
+    fs.writeFileSync(path.join(source, file), file);
+  }
+  const target = path.join(f.root, 'var/builds/new');
+  fs.mkdirSync(path.join(target, 'server'), { recursive: true });
+  fs.writeFileSync(path.join(target, 'server/main.mjs'), '');
+  const packed = copyImageRuntime(f.root, target);
+  expect(hashes(packed).map((row) => row.file)).toEqual([
+    'package-lock.json',
+    'package.json',
+    'public/app.js',
+    'public/index.html',
+    'public/style.css',
+    'src/server.js',
+  ]);
+  expect(() => copyImageRuntime(f.root, target)).toThrow();
+  expect(() => copyImageRuntime(f.root, path.join(f.root, 'var/releases/fake'))).toThrow('目录');
+});
+
+test('图片服务随验收版本选择代码，数据、外部服务和演示目录保持隔离', () => {
+  const f = fixture(),
+    packaged = path.join(f.candidate, 'image-console');
+  const config = { directory: '', dataDirectory: '', port: 3328, autoStart: true };
+  const options = { releaseDirectory: f.candidate };
+  const dataDirectory = path.join(f.root, 'image-console/data');
+  expect(consolePaths(f.root, f.data, config, options)).toEqual({ directory: packaged, dataDirectory });
+  expect(consolePaths(f.root, f.data, config, { releaseDirectory: path.join(f.root, 'old') })).toEqual({
+    directory: path.join(f.root, 'image-console'),
+    dataDirectory,
+  });
+  expect(
+    consolePaths(f.root, f.data, { ...config, directory: 'standalone', dataDirectory: 'persist' }, options),
+  ).toEqual({
+    directory: path.join(f.root, 'standalone'),
+    dataDirectory: path.join(f.root, 'standalone/persist'),
+  });
+  expect(consolePaths(f.root, f.data, { ...config, dataDirectory: f.data }, options).dataDirectory).toBe(
+    f.data,
+  );
+  expect(consolePaths(f.root, f.data, config, { ...options, demo: true }).dataDirectory).toBe(
+    path.join(f.data, 'image-generation/mock-console'),
+  );
+});
+
+test('验收后图片代码被修改或重新封存的候选缺少图片依赖，都不能上线', () => {
+  const f = fixture();
+  fs.appendFileSync(path.join(f.candidate, 'image-console/src/server.js'), 'changed');
+  expect(() => checkCandidate(f.root, f.candidate)).toThrow('构建文件');
+  fs.unlinkSync(path.join(f.candidate, 'image-console/node_modules/sharp/package.json'));
+  f.seal();
+  expect(() => checkCandidate(f.root, f.candidate)).toThrow('缺少运行文件');
 });
 test('拒绝未验收、构建变动、源码变动和外部版本；回滚不覆盖切换后修改的配置', () => {
   const f = fixture(),

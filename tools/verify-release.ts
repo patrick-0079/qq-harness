@@ -21,6 +21,7 @@ const steps: [string, string[]][] = [
   ['dependencies', ['--import', 'tsx', 'scripts/plugin-dependencies.mjs', '--check']],
   ['image-service', ['tools/check-image-console.mjs']],
   ['build', ['scripts/build.mjs']],
+  ['image-package', ['--import', 'tsx', 'tools/package-image-console.ts']],
   ['browser', ['node_modules/@playwright/test/cli.js', 'test']],
 ];
 console.log(JSON.stringify({ candidate, logs }));

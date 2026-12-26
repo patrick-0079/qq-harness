@@ -11,11 +11,30 @@ export interface ConsoleOptions {
   demo?: boolean;
   callbackBaseUrl?: string;
   directory?: string;
+  releaseDirectory?: string;
   managerOptions?: Record<string, unknown>;
 }
 const initialRetryDelayMs = 2000;
 const maximumRetryDelayMs = 60000;
 const stableUptimeMs = 60000;
+
+export function consolePaths(
+  root: string,
+  dataDir: string,
+  settings: ImageGenerationSettings['console'],
+  options: ConsoleOptions,
+) {
+  const custom = options.directory || settings.directory;
+  const source = path.resolve(root, custom || 'image-console');
+  const packaged = options.releaseDirectory && path.resolve(options.releaseDirectory, 'image-console');
+  return {
+    directory: !custom && packaged && fs.existsSync(packaged) ? packaged : source,
+    // Relative data paths stay stable even when the selected code release changes.
+    dataDirectory: options.demo
+      ? path.join(dataDir, 'image-generation', 'mock-console')
+      : path.resolve(source, settings.dataDirectory || 'data'),
+  };
+}
 
 export function workspaceRoot() {
   let root = path.dirname(fileURLToPath(import.meta.url));
@@ -176,10 +195,9 @@ export class ConsoleConnection {
     if (signal.aborted || this.ready || this.child || this.application) return;
     const cfg = this.settings(),
       root = workspaceRoot();
-    this.directory = path.resolve(root, this.options.directory || cfg.directory || 'image-console');
-    this.dataDirectory = this.options.demo
-      ? path.join(this.dataDir, 'image-generation', 'mock-console')
-      : path.resolve(this.directory, cfg.dataDirectory || 'data');
+    const paths = consolePaths(root, this.dataDir, cfg, this.options);
+    this.directory = paths.directory;
+    this.dataDirectory = paths.dataDirectory;
     if (this.options.demo) {
       // The demo uses the real service with injected mock network adapters and
       // its own data directory; no production settings or API credentials load.

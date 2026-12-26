@@ -19,8 +19,17 @@ export function checkCandidate(root: string, candidate: string) {
   if (verified.sourceSha !== sourceFingerprint(root)) throw new Error('验收后源码已变化，请重新验证');
   if (JSON.stringify(verified.files) !== JSON.stringify(hashes(folder, ['verification.json'])))
     throw new Error('验收后的构建文件发生变化');
-  for (const file of ['server/main.mjs', 'console/index.html'])
-    if (!fs.existsSync(path.join(folder, file))) throw new Error('版本缺少后端或控制台入口');
+  for (const file of [
+    'server/main.mjs',
+    'console/index.html',
+    'image-console/src/server.js',
+    'image-console/public/index.html',
+    'image-console/package.json',
+    'image-console/package-lock.json',
+    'image-console/node_modules/sharp/package.json',
+    'image-console/node_modules/undici/package.json',
+  ])
+    if (!fs.existsSync(path.join(folder, file))) throw new Error('版本缺少运行文件：' + file);
   return { folder, verified };
 }
 export function promoteRelease(root: string, candidate: string, apply = false, extensions?: string) {

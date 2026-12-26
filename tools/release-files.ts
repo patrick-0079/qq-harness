@@ -80,5 +80,6 @@ export const requiredChecks = [
   'dependencies',
   'image-service',
   'build',
+  'image-package',
   'browser',
 ] as const;
