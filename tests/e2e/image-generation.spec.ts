@@ -273,6 +273,33 @@ test('all Image Console pages show docs and count unfinished tasks without repla
   await expect(page.locator('#nav-total')).toHaveText('4');
 });
 
+test('图片任务页等待预设和状态就绪后才允许新建，慢请求不会吞掉首次点击', async ({ page, request }) => {
+  const base = new URL((await (await request.get('/api/image-generation/service')).json()).consoleUrl).origin;
+  let release!: () => void;
+  const blocked = new Promise<void>((resolve) => { release = resolve; });
+  const state = await (await request.get(base + '/api/state?limit=30')).json();
+  state.settings.hasOpenaiApiKey = true;
+  await page.route(base + '/api/state**', (route) => route.fulfill({ json: state }));
+  await page.route(base + '/api/presets', async (route) => {
+    await blocked;
+    await route.continue();
+  });
+  await page.goto(base + '/', { waitUntil: 'commit' });
+  const button = page.locator('#new-task');
+  try {
+    await expect(page.locator('#connection')).toHaveText('已连接');
+    await expect(button).toBeDisabled();
+    await expect(page.locator('[data-action="new"]')).toBeDisabled();
+  } finally {
+    release();
+  }
+  await expect(button).toBeEnabled();
+  await expect(page.locator('[data-action="new"]')).toBeEnabled();
+  await button.click();
+  await expect(page.locator('#create-dialog')).toBeVisible();
+  await page.unrouteAll({ behavior: 'wait' });
+});
+
 test('Image Console configures masked OpenAI credentials and creates text and reference-image tasks with USD usage', async ({
   page,
   request,
@@ -329,9 +356,9 @@ test('Image Console configures masked OpenAI credentials and creates text and re
       expect(task.output.costUSD).toBeGreaterThan(0);
       expect(task.output.pointsCost).toBeUndefined();
       expect((await request.get(base + task.files[0].url)).status()).toBe(200);
-      await expect(
-        page.getByRole('row').filter({ has: page.getByRole('button', { name: title, exact: true }) }),
-      ).toContainText('USD');
+      const created = page.locator(`.task-title[data-detail="${accepted.id}"]`);
+      await expect(created).toHaveText(title);
+      await expect(page.getByRole('row').filter({ has: created })).toContainText('USD');
       await page.locator('#openai-reference').setInputFiles([]);
     }
     await page.screenshot({ path: 'test-results/image-console-openai-tasks.png', fullPage: true });

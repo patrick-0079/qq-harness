@@ -73,6 +73,7 @@ let snapshot,
   selectedId;
 let refreshTimer,
   toastTimer,
+  presetsLoading,
   refreshSequence = 0,
   detailSequence = 0;
 const limit = 30;
@@ -258,12 +259,19 @@ function render() {
 }
 async function refresh() {
   const sequence = ++refreshSequence;
+  if (!currentPreset && !presetsLoading) {
+    presetsLoading = loadPresets()
+      .then(enableCreation)
+      .catch((error) => toast(`加载生成类型失败：${error.message}`))
+      .finally(() => { presetsLoading = undefined; });
+  }
   try {
     const result = await api(
       `/api/state?${new URLSearchParams({ status: filter, q: search, tag, offset, limit })}`,
     );
     if (sequence !== refreshSequence) return;
     snapshot = result;
+    enableCreation();
     if (offset && offset >= result.total) {
       offset = Math.max(0, Math.ceil(result.total / limit) - 1) * limit;
       return refresh();
@@ -373,8 +381,13 @@ function toggleJsonFields() {
   $("#img-count").disabled = edit || currentPreset.id !== "star3";
   $("#request-body").required = edit;
 }
+function enableCreation() {
+  if (!snapshot || !currentPreset) return;
+  for (const button of document.querySelectorAll('#new-task, [data-action="new"]'))
+    button.disabled = false;
+}
 function openCreate() {
-  if (!snapshot || !presetData) return toast("正在连接本地服务，请稍后重试");
+  if (!snapshot || !currentPreset) return toast("正在连接本地服务，请稍后重试");
   if (
     !(snapshot.settings.hasAccessKey && snapshot.settings.hasSecretKey) &&
     !snapshot.settings.hasOpenaiApiKey
@@ -699,11 +712,14 @@ $("#create-form").addEventListener("submit", async (event) => {
   }
 });
 
-try {
-  presetData = await api("/api/presets");
-  const catalog = await api("/api/models");
+async function loadPresets() {
+  const [presets, catalog, defaults] = await Promise.all([
+    api("/api/presets"),
+    api("/api/models"),
+    api("/api/generation/settings"),
+  ]);
+  presetData = presets;
   const models = catalog.models.filter((m) => m.provider === "openai");
-  const defaults = await api("/api/generation/settings");
   $("#openai-model").innerHTML = models
     .map(
       (m) =>
@@ -721,7 +737,7 @@ try {
     if (m?.qualities?.includes(defaults.openaiQuality))
       $("#openai-quality").value = defaults.openaiQuality;
   };
-  $("#openai-model").addEventListener("change", qualityOptions);
+  $("#openai-model").onchange = qualityOptions;
   qualityOptions();
   $("#preset").innerHTML = presetData.presets
     .map(
@@ -737,8 +753,6 @@ try {
     .join("");
   $("#preset").value = "star3";
   selectPreset();
-} catch (error) {
-  toast(`加载生成类型失败：${error.message}`);
 }
 await refresh();
 if (pageParams.has("settings")) openSettings();
