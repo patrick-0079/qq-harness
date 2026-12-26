@@ -22,6 +22,9 @@ import { generateImageInputSchema } from '@qq-harness/contracts';
 import { ConsoleConnection } from './console.js';
 import { ImageFailureMonitor } from './failure-monitor.js';
 import { imageFailureNotice, imageFailureReason } from './failure-notice.js';
+import { ScopeRefresh } from './refresh.js';
+import { BindingIndex, type ImageBinding, type RemoteTask } from './bindings.js';
+export type { ImageBinding } from './bindings.js';
 
 export async function signedConsoleRequest(request: Request, secret: string) {
   const bytes = Buffer.from(await request.arrayBuffer());
@@ -32,24 +35,6 @@ export async function signedConsoleRequest(request: Request, secret: string) {
     : null;
 }
 
-type RemoteTask = ImageGenerationStatus['tasks'][number] & {
-  files?: { url: string; size: number; sha256: string }[];
-};
-export interface ImageBinding {
-  requestId: string;
-  taskId?: string;
-  chatKey: string;
-  runId: string;
-  autoSend: boolean;
-  // Historical bindings omit this flag: an upgrade must not announce old failures.
-  notifyFailure?: boolean;
-  delivery: 'none' | 'sending' | 'sent' | 'unknown';
-  messageId?: string;
-  deliveryRunId?: string;
-  attempts: number;
-  retryAt?: number;
-  remote?: RemoteTask;
-}
 interface BridgeState {
   instanceId: string;
   bindings: ImageBinding[];
@@ -78,6 +63,11 @@ const initial = (): ImageGenerationStatus => ({
 export class ImageGenerationBridge {
   private failureMonitor: ImageFailureMonitor;
   private state: BridgeState;
+  private bindings = new BindingIndex();
+  private refreshes: ScopeRefresh;
+  private submissions = new Map<string, Promise<Record<string, unknown>>>();
+  private sequence = 0;
+  private healthVersion = 0;
   private snapshot = initial();
   private scopes = new Map<string, ImageGenerationStatus>();
   private callbacks = new Set<string>();
@@ -93,6 +83,7 @@ export class ImageGenerationBridge {
   ) {
     const saved = ctx.use(storageService).state('image-generation', 'bridge') as BridgeState | undefined;
     this.state = saved ?? { instanceId: randomUUID(), bindings: [], callbacks: [] };
+    this.refreshes = new ScopeRefresh(ctx.signal, (scope) => this.readStatus(scope));
     this.failureMonitor = new ImageFailureMonitor(ctx);
     this.state.bindings = this.state.bindings.map((b) => ({
       ...b,
@@ -100,6 +91,7 @@ export class ImageGenerationBridge {
       deliveryRunId: undefined,
       ...(b.delivery === 'sending' ? { delivery: 'unknown' as const } : {}),
     }));
+    for (const binding of this.state.bindings) this.bindings.track(binding);
     this.persist();
   }
   private persist() {
@@ -113,7 +105,9 @@ export class ImageGenerationBridge {
     this.ctx.host.publish('image-generation.changed', {});
   }
   private update(b: ImageBinding, patch: Partial<ImageBinding>) {
+    this.ctx.assertActive();
     Object.assign(b, patch);
+    this.bindings.track(b);
     this.persist();
     return b;
   }
@@ -149,6 +143,12 @@ export class ImageGenerationBridge {
   }
   private taskPath(b: ImageBinding, action = '') {
     return '/api/generation/tasks/' + b.taskId + (action ? '/' + action : '') + '?' + this.scope(b.chatKey);
+  }
+  private async readTask(b: ImageBinding) {
+    const version = ++this.sequence;
+    const task = await this.connection.request<RemoteTask>(this.taskPath(b));
+    this.ctx.assertActive();
+    return this.bindings.observe(b, task, version);
   }
   private policyAllowed(chatKey: string) {
     const cfg = this.ctx.use(configService),
@@ -203,11 +203,11 @@ export class ImageGenerationBridge {
     const enabled = !chatKey || this.ctx.use(configService).effective(chatKey).imageGeneration.enabled;
     // Never fall back to global task details before a chat's first refresh.
     const visible = chatKey && !this.scopes.has(chatKey) ? [] : source.tasks;
-    const bindings = new Map(this.state.bindings.map((b) => [b.taskId, b]));
     const tasks = visible.map((t) => {
-      const b = bindings.get(t.id);
+      const binding = this.bindings.byTask.get(t.id);
+      const b = !chatKey || binding?.chatKey === chatKey ? binding : undefined;
       return {
-        ...t,
+        ...(b?.remote ?? t),
         delivery: b?.delivery ?? t.delivery,
         autoSend: b?.autoSend ?? false,
         deliveryRunId: b?.deliveryRunId,
@@ -215,6 +215,12 @@ export class ImageGenerationBridge {
     });
     return {
       ...source,
+      queue: {
+        ...source.queue,
+        concurrency: this.snapshot.queue.concurrency,
+        active: this.snapshot.queue.active,
+        queued: this.snapshot.queue.queued,
+      },
       enabled: policy.enabled && enabled,
       available: policy.enabled && this.snapshot.available && enabled && this.connection.ready,
       reason: !this.connection.ready
@@ -229,10 +235,15 @@ export class ImageGenerationBridge {
       tasks,
     };
   }
-  async refresh(chatKey?: string, initializing = false) {
-    if (!initializing) await this.initialize();
+  async refresh(chatKey?: string) {
+    await this.initialize();
+    await this.refreshes.request(chatKey);
+    return this.status(chatKey);
+  }
+  private async readStatus(chatKey?: string) {
     if (!this.connection.ready) await this.connection.check();
-    const previous = JSON.stringify(this.snapshot);
+    this.ctx.assertActive();
+    const version = ++this.sequence;
     const result = await this.connection.request<{
       backend: 'mock' | 'liblib';
       available: boolean;
@@ -246,9 +257,12 @@ export class ImageGenerationBridge {
       ...(chatKey ? { scope: chatKey } : {}),
       limits: this.limits(chatKey),
     });
+    this.ctx.assertActive();
+    const previous = JSON.stringify(this.snapshot);
     const global = result.limits.find((q) => q.key === 'qqharness:' + this.state.instanceId) ?? emptyBudget;
     const chat = chatKey
-      ? (result.limits.find((q) => q.key.endsWith(':' + chatKey)) ?? emptyBudget)
+      ? (result.limits.find((q) => q.key === 'qqharness:' + this.state.instanceId + ':' + chatKey) ??
+        emptyBudget)
       : undefined;
     const remote: ImageGenerationStatus = {
       ...result,
@@ -260,49 +274,57 @@ export class ImageGenerationBridge {
         ...(chatKey ? { chatActive: result.queue.scopeActive, chatQueued: result.queue.scopeQueued } : {}),
       },
     };
-    this.connection.ready = true;
     if (chatKey) this.scopes.set(chatKey, remote);
-    else this.snapshot = remote;
-    // A scoped refresh also carries the current global policy and queue health.
-    if (chatKey)
-      this.snapshot = {
-        ...this.snapshot,
-        enabled: remote.enabled,
-        available: remote.available,
-        reason: remote.reason,
-        global: remote.global,
-        queue: remote.queue,
-      };
-    const byId = new Map(remote.tasks.map((t) => [t.id, t as RemoteTask]));
-    for (const b of this.state.bindings) {
-      const task = b.taskId && byId.get(b.taskId);
-      if (task) b.remote = task;
+    if (version > this.healthVersion) {
+      this.healthVersion = version;
+      this.connection.ready = true;
+      // Never copy chat-specific counters into another scope's fallback.
+      const { concurrency, active, queued } = remote.queue;
+      this.snapshot = chatKey
+        ? {
+            ...this.snapshot,
+            enabled: remote.enabled,
+            available: remote.available,
+            reason: remote.reason,
+            global: remote.global,
+            queue: { ...this.snapshot.queue, concurrency, active, queued },
+          }
+        : remote;
+    } else if (!chatKey) {
+      // A later chat response already provided newer shared counters.
+      this.snapshot = { ...this.snapshot, tasks: remote.tasks };
     }
-    for (const b of this.state.bindings.filter(
-      (b) => b.taskId && b.autoSend && b.delivery === 'none' && !byId.has(b.taskId),
-    )) {
-      b.remote = await this.connection.request<RemoteTask>(this.taskPath(b));
+
+    const present = new Set<string>();
+    for (const task of result.tasks) {
+      present.add(task.id);
+      const b = this.bindings.byTask.get(task.id);
+      if (b && (!chatKey || b.chatKey === chatKey)) this.bindings.observe(b, task, version);
     }
-    for (const b of this.state.bindings.filter((b) => !b.taskId)) {
+    for (const b of [...this.bindings.pending]) {
+      if (chatKey && b.chatKey !== chatKey) continue;
+      if (b.taskId) {
+        if (b.autoSend && b.delivery === 'none' && !present.has(b.taskId)) await this.readTask(b);
+        continue;
+      }
+      const lookup = ++this.sequence;
       try {
         const t = await this.connection.request<RemoteTask>(
           '/api/generation/request?' + this.scope(b.chatKey) + '&requestId=' + b.requestId,
         );
-        this.update(b, { taskId: t.id, remote: t });
+        this.ctx.assertActive();
+        this.bindings.observe(b, t, lookup);
+        if (!b.taskId) this.update(b, { taskId: t.id });
         if (!b.autoSend) this.revoke(b);
       } catch {
+        this.ctx.assertActive();
         /* A missing HTTP receipt is reconciled by lookup, never another POST. */
       }
     }
-    this.persist();
+    this.ctx.assertActive();
     if (previous !== JSON.stringify(this.snapshot)) this.ctx.host.publish('image-generation.changed', {});
-    if (!chatKey)
-      this.failureMonitor.observe([
-        ...remote.tasks,
-        ...this.state.bindings.flatMap((b) => (b.remote ? [b.remote] : [])),
-      ]);
+    if (!chatKey) this.bindings.report(result.tasks, (tasks) => this.failureMonitor.observe(tasks));
     this.policyChanged();
-    return this.status(chatKey);
   }
   initialize() {
     return (this.initialization ??= this.connect());
@@ -311,7 +333,7 @@ export class ImageGenerationBridge {
     try {
       await this.connection.start();
       this.models = (await this.connection.request<{ models: ImageModelInfo[] }>('/api/models')).models;
-      await this.refresh(undefined, true);
+      await this.refreshes.request();
     } catch (error) {
       this.connection.error = error instanceof Error ? error.message : 'Image Console 启动失败';
       this.connection.ready = false;
@@ -346,7 +368,7 @@ export class ImageGenerationBridge {
       .then(async () => {
         if (!this.connection.ready) return;
         const chats = new Set(
-          this.state.bindings
+          [...this.bindings.pending]
             .filter((b) => b.taskId && b.autoSend && b.delivery === 'none')
             .map((b) => b.chatKey),
         );
@@ -385,7 +407,7 @@ export class ImageGenerationBridge {
         // Console readiness is transient, including the empty snapshot at startup.
         // Defer delivery during an outage; only a local policy change revokes it.
         const allowed = new Map<string, boolean>();
-        for (const b of this.state.bindings) {
+        for (const b of this.bindings.pending) {
           if (!b.autoSend || b.delivery === 'sent') continue;
           if (!allowed.has(b.chatKey)) allowed.set(b.chatKey, this.policyAllowed(b.chatKey));
           if (!allowed.get(b.chatKey)) this.revoke(b);
@@ -455,7 +477,18 @@ export class ImageGenerationBridge {
     const requestId = createHash('sha256')
       .update(JSON.stringify([context.run.id, context.chatKey, input, ...(slot ? [slot] : [])]))
       .digest('hex');
-    let b = this.state.bindings.find((b) => b.requestId === requestId);
+    const pending = this.submissions.get(requestId);
+    if (pending) return pending;
+    const submission = this.submitImage(context, input, requestId);
+    this.submissions.set(requestId, submission);
+    try {
+      return await submission;
+    } finally {
+      this.submissions.delete(requestId);
+    }
+  }
+  private async submitImage(context: ToolContext, input: GenerateImageInput, requestId: string) {
+    let b = this.bindings.byRequest.get(requestId);
     if (b) {
       await this.refresh(context.chatKey);
       return this.dto(b);
@@ -510,8 +543,10 @@ export class ImageGenerationBridge {
       attempts: 0,
     };
     this.state.bindings.push(b);
+    this.bindings.track(b);
     this.persist();
     try {
+      const version = ++this.sequence;
       const task = await this.connection.request<RemoteTask>('/api/generation/tasks', {
         clientId: 'qqharness',
         instanceId: this.state.instanceId,
@@ -542,7 +577,9 @@ export class ImageGenerationBridge {
           ? { callbackUrl: this.connection.options.callbackBaseUrl + '/hooks/image-generation' }
           : {}),
       });
-      this.update(b, { taskId: task.id, remote: task });
+      this.ctx.assertActive();
+      this.bindings.observe(b, task, version);
+      if (!b.taskId) this.update(b, { taskId: task.id });
       if (context.run.signal.aborted) this.revoke(b);
     } catch (error) {
       await this.refresh(context.chatKey).catch(() => {});
@@ -568,9 +605,10 @@ export class ImageGenerationBridge {
       return Response.json({ error: '回调无效' }, { status: 400 });
     if (this.state.callbacks.includes(payload.deliveryId)) return Response.json({ duplicate: true });
     await this.refresh();
-    const b = this.state.bindings.find((b) => b.taskId === payload.taskId);
+    const b = this.bindings.byTask.get(payload.taskId);
     if (!b) return Response.json({ error: '任务绑定尚未就绪' }, { status: 503 });
-    b.remote = await this.connection.request<RemoteTask>(this.taskPath(b));
+    await this.readTask(b);
+    if (this.state.callbacks.includes(payload.deliveryId)) return Response.json({ duplicate: true });
     this.state.callbacks.push(payload.deliveryId);
     this.persist();
     this.dispatch();
@@ -578,7 +616,7 @@ export class ImageGenerationBridge {
   }
   dispatch() {
     if (this.ctx.signal.aborted) return;
-    for (const b of this.state.bindings) {
+    for (const b of this.bindings.pending) {
       if (
         !b.autoSend ||
         !(
@@ -619,8 +657,8 @@ export class ImageGenerationBridge {
     }
   }
   async callback(run: RunContext, taskId: string, chatKey: string) {
-    const b = this.state.bindings.find((b) => b.taskId === taskId && b.chatKey === chatKey);
-    if (!b || !b.autoSend || b.deliveryRunId !== run.id) return { ignored: true };
+    const b = this.bindings.byTask.get(taskId);
+    if (!b || b.chatKey !== chatKey || !b.autoSend || b.deliveryRunId !== run.id) return { ignored: true };
     const context: ToolContext = {
       run,
       chatKey,
@@ -635,15 +673,13 @@ export class ImageGenerationBridge {
   }
   async result(context: ToolContext, taskId: string, send: boolean) {
     this.assert(context);
-    const b = this.state.bindings.find((b) => b.taskId === taskId && b.chatKey === context.chatKey);
-    if (!b) throw Error('当前会话没有该生图任务');
-    b.remote = await this.connection.request<RemoteTask>(this.taskPath(b));
-    if (b.remote.state === 'succeeded' && !b.remote.archived)
+    const b = this.bindings.byTask.get(taskId);
+    if (!b || b.chatKey !== context.chatKey) throw Error('当前会话没有该生图任务');
+    const task = await this.readTask(b);
+    if (task.state === 'succeeded' && !task.archived)
       await this.connection.request(this.taskPath(b, 'archive'), {}, 'POST').catch(() => {});
     if (send && b.delivery === 'none') this.update(b, { autoSend: true, notifyFailure: true });
-    return send && (b.remote.archived || b.remote.state === 'failed')
-      ? this.deliver(context, b)
-      : this.dto(b);
+    return send && (task.archived || task.state === 'failed') ? this.deliver(context, b) : this.dto(b);
   }
   private async deliver(context: ToolContext, b: ImageBinding) {
     if (
@@ -655,15 +691,15 @@ export class ImageGenerationBridge {
     this.delivering.add(b.requestId);
     let prior = new Set<string>();
     try {
-      b.remote = await this.connection.request<RemoteTask>(this.taskPath(b));
+      const remote = await this.readTask(b);
       let text: string, payload: { segments: { type: string; data: Record<string, string> }[] };
-      if (b.remote.state === 'failed') {
+      if (remote.state === 'failed') {
         // Failed generations still need a durable outbound receipt. Never echo
         // supplier text here: it may contain prompts, temporary URLs or keys.
-        text = imageFailureNotice(b.remote.failure);
+        text = imageFailureNotice(remote.failure);
         payload = { segments: [{ type: 'text', data: { text } }] };
       } else {
-        const file = b.remote.files?.[0];
+        const file = remote.files?.[0];
         if (
           !file ||
           !new RegExp(`^/files/picture/${b.taskId}-\\d+\\.(png|jpe?g|webp|gif|avif)$`).test(file.url) ||

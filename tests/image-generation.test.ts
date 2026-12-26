@@ -536,6 +536,75 @@ async function fixture(options: Record<string, unknown> = {}) {
   };
   return { ...app, config, bridge, enable, run };
 }
+test('并发提交同一运行的同一生图请求只创建一个绑定并预占一次额度', async () => {
+  const f = await fixture();
+  f.enable();
+  await f.bridge.connection.request('/api/settings', { paused: true }, 'PATCH');
+  const requests = vi.spyOn(f.bridge.connection, 'request');
+  const run = await f.run('group:1', (c) =>
+    Promise.all(Array.from({ length: 6 }, () => f.bridge.generate(c, { prompt: 'fixture', imageIndex: 0 }))),
+  );
+  expect(run.status).toBe('completed');
+  const results = run.result as { taskId: string }[];
+  expect(results[0]?.taskId).toBeTruthy();
+  expect(new Set(results.map((r) => r.taskId)).size).toBe(1);
+  expect(requests.mock.calls.filter(([path]) => path === '/api/generation/tasks')).toHaveLength(1);
+  const saved = f.runtime.use(storageService).state('image-generation', 'bridge') as { bindings: unknown[] };
+  expect(saved.bindings).toHaveLength(1);
+  const status = await f.bridge.refresh('group:1');
+  expect(status.chat?.used).toBe(1);
+  expect(status.queue.chatQueued).toBe(1);
+  expect(f.bridge.status('group:2').queue.chatQueued).toBeUndefined();
+});
+
+test('跨会话状态逆序返回时保留新全局额度，任务、队列和会话额度分别隔离', async () => {
+  const f = await fixture();
+  f.enable('group:1');
+  f.enable('group:2');
+  let start!: () => void, release!: () => void;
+  const started = new Promise<void>((resolve) => {
+    start = resolve;
+  });
+  const blocked = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const original = f.bridge.connection.request.bind(f.bridge.connection);
+  vi.spyOn(f.bridge.connection, 'request').mockImplementation(async (endpoint, body, method) => {
+    if (endpoint !== '/api/generation/status') return original(endpoint, body, method);
+    const { scope, limits } = body as { scope?: string; limits: { key: string }[] };
+    const old = scope === 'group:1';
+    if (old) {
+      start();
+      await blocked;
+    }
+    const count = old ? 1 : 2;
+    return {
+      backend: 'mock',
+      available: true,
+      reason: '',
+      queue: { concurrency: 3, active: count, queued: 0, scopeActive: count, scopeQueued: 0 },
+      tasks: scope ? [{ id: scope, state: 'pending' }] : [],
+      limits: limits.map((limit) => ({ ...limit, used: count, remaining: 3 - count, configured: true })),
+    };
+  });
+  const pending = f.bridge.refresh('group:1');
+  await started;
+  try {
+    const other = await f.bridge.refresh('group:2');
+    expect(other.chat?.used).toBe(2);
+  } finally {
+    release();
+  }
+  const first = await pending;
+  expect(first.tasks.map((t) => t.id)).toEqual(['group:1']);
+  expect(first.queue).toMatchObject({ active: 2, chatActive: 1 });
+  expect(first.global.used).toBe(2);
+  expect(first.chat?.used).toBe(1);
+  expect(f.bridge.status('group:2').tasks.map((t) => t.id)).toEqual(['group:2']);
+  expect(f.bridge.status('group:3').tasks).toEqual([]);
+  expect(f.bridge.status().queue.chatActive).toBeUndefined();
+});
+
 test('bridge starts isolated real Console with injected mock transport; default sessions have no tools or prompt', async () => {
   const f = await fixture();
   expect(f.bridge.connection.status()).toMatchObject({ ready: true, owned: true });
@@ -641,7 +710,11 @@ test('signed webhook deduplicates and ignores untrusted chat fields; unsigned ca
       headers: { 'X-Liblib-Signature': signature },
       body: payload,
     });
-  expect((await request()).status).toBe(200);
+  const responses = await Promise.all([request(), request(), request()]);
+  expect(responses.map((r) => r.status)).toEqual([200, 200, 200]);
+  const results = await Promise.all(responses.map((r) => r.json()));
+  expect(results.filter((r) => r.accepted)).toHaveLength(1);
+  expect(results.filter((r) => r.duplicate)).toHaveLength(2);
   expect(await (await request()).json()).toMatchObject({ duplicate: true });
   expect(f.runtime.listRuns().some((r) => r.partitionKey === 'group:999')).toBe(false);
 });
