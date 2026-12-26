@@ -65,6 +65,14 @@ export const systemControlService = service<SystemControlService>('harness.syste
 export const operationsIngressService = service<{ handle(message: IncomingMessage): Promise<void> }>(
   'harness.operations.ingress',
 );
+export interface ArchiveQuery {
+  page: number;
+  pageSize: number;
+  query?: string;
+  status?: string;
+  from?: number;
+  to?: number;
+}
 export interface StorageService {
   queryMessages?(
     chatKeys: string[],
@@ -79,15 +87,12 @@ export interface StorageService {
   ): import('@qq-harness/contracts').PageResult<StoredMessage>;
   queryArchives?(
     chatKeys: string[] | undefined,
-    query: {
-      page: number;
-      pageSize: number;
-      query?: string;
-      status?: string;
-      from?: number;
-      to?: number;
-    },
+    query: ArchiveQuery,
   ): import('@qq-harness/contracts').PageResult<Archive>;
+  queryArchiveSummaries?(
+    chatKeys: string[] | undefined,
+    query: ArchiveQuery,
+  ): import('@qq-harness/contracts').PageResult<import('@qq-harness/contracts').ArchiveSummary>;
   messageMetrics?(chatKeys: string[]): {
     received: number;
     sent: number;
@@ -128,6 +133,11 @@ export interface StorageService {
   chats(): ChatSummary[];
   archive(archive: Archive): void;
   archives(chatKey?: string): Archive[];
+  /** Bounded projection for the landing page. Do not load prompts or traces. */
+  archiveOverview?(limit: number): {
+    total: number;
+    recent: Pick<Archive, 'id' | 'chatKey' | 'startedAt' | 'status' | 'sent'>[];
+  };
   archiveById?(id: string): Archive | undefined;
   recentArchiveFailures?(
     limit: number,

@@ -2,12 +2,19 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { definePlugin } from '@qq-harness/plugin-sdk';
-import { chatKeySchema, incomingSchema, type Archive, type StoredMessage } from '@qq-harness/contracts';
+import {
+  chatKeySchema,
+  incomingSchema,
+  type Archive,
+  type ArchiveSummary,
+  type StoredMessage,
+} from '@qq-harness/contracts';
 import {
   storageService,
   memoryTextMessage,
   instrumentSyncOperations,
   type StorageService,
+  type ArchiveQuery,
 } from '@qq-harness/domain';
 import { memoryRepository } from '@qq-harness/domain';
 import { sqliteMemoryRepository } from './memory.js';
@@ -168,6 +175,54 @@ export function openSqliteStorage(
   const assert = () => {
     if (closed) throw new Error('SQLite 存储已关闭');
   };
+  const archivePage = <T extends ArchiveSummary>(
+    keys: string[] | undefined,
+    q: ArchiveQuery,
+    summary: boolean,
+  ) => {
+    assert();
+    const clauses = ['started_at>=?', 'started_at<=?'],
+      args: (string | number)[] = [q.from ?? 0, q.to ?? Number.MAX_SAFE_INTEGER];
+    if (keys) {
+      clauses.push(keys.length === 1 ? 'chat_key=?' : 'chat_key IN (SELECT value FROM json_each(?))');
+      args.push(keys.length === 1 ? keys[0]! : JSON.stringify(keys));
+    }
+    if (q.status) {
+      clauses.push('status=?');
+      args.push(q.status);
+    }
+    if (q.query) {
+      clauses.push('instr(lower(payload),lower(?))>0');
+      args.push(q.query);
+    }
+    const where = clauses.join(' AND ');
+    const total = Number(db.prepare(`SELECT COUNT(*) AS n FROM runs WHERE ${where}`).get(...args)?.n ?? 0);
+    // Search still sees the complete document, only the projected page crosses into JS.
+    const projection = summary
+      ? `json_object(
+        'id',id,'chatKey',chat_key,'startedAt',started_at,'endedAt',ended_at,'status',status,
+        'sent',coalesce(json_extract(payload,'$.sent'),0),
+        'mode',json_extract(payload,'$.mode'),'reason',json_extract(payload,'$.reason'),
+        'usage',json_object('input',coalesce(json_extract(payload,'$.usage.input'),0),
+                            'output',coalesce(json_extract(payload,'$.usage.output'),0))
+      )`
+      : 'payload';
+    const items = db
+      .prepare(
+        `SELECT ${projection} AS payload FROM runs WHERE ${where} ORDER BY started_at DESC,id LIMIT ? OFFSET ?`,
+      )
+      .all(...args, q.pageSize, (q.page - 1) * q.pageSize)
+      .map((row) => {
+        const item = JSON.parse(String(row.payload)) as T;
+        // json_extract represents absent optional fields as SQL NULL.
+        if (summary) {
+          if (item.mode === null) delete item.mode;
+          if (item.reason === null) delete item.reason;
+        }
+        return item;
+      });
+    return { items, total, page: q.page, pageSize: q.pageSize };
+  };
   const store: StorageService = {
     updateMessage: (key, localId, patch) => {
       assert();
@@ -206,29 +261,8 @@ export function openSqliteStorage(
         .reverse();
       return { items, total, page: q.page, pageSize: q.pageSize };
     },
-    queryArchives: (keys, q) => {
-      const clauses = ['started_at>=?', 'started_at<=?'],
-        args: (string | number)[] = [q.from ?? 0, q.to ?? Number.MAX_SAFE_INTEGER];
-      if (keys) {
-        clauses.push(keys.length === 1 ? 'chat_key=?' : 'chat_key IN (SELECT value FROM json_each(?))');
-        args.push(keys.length === 1 ? keys[0]! : JSON.stringify(keys));
-      }
-      if (q.status) {
-        clauses.push('status=?');
-        args.push(q.status);
-      }
-      if (q.query) {
-        clauses.push('instr(lower(payload),lower(?))>0');
-        args.push(q.query);
-      }
-      const where = clauses.join(' AND ');
-      const total = Number(db.prepare(`SELECT COUNT(*) AS n FROM runs WHERE ${where}`).get(...args)?.n ?? 0);
-      const items = db
-        .prepare(`SELECT payload FROM runs WHERE ${where} ORDER BY started_at DESC LIMIT ? OFFSET ?`)
-        .all(...args, q.pageSize, (q.page - 1) * q.pageSize)
-        .map((row) => JSON.parse(String(row.payload)) as Archive);
-      return { items, total, page: q.page, pageSize: q.pageSize };
-    },
+    queryArchives: (keys, q) => archivePage<Archive>(keys, q, false),
+    queryArchiveSummaries: (keys, q) => archivePage<ArchiveSummary>(keys, q, true),
     messageMetrics: (keys) => {
       const args = JSON.stringify(keys);
       const counts = db
@@ -414,6 +448,21 @@ export function openSqliteStorage(
             .all(chatKeySchema.parse(chatKey))
         : db.prepare('SELECT payload FROM runs ORDER BY started_at DESC').all();
       return rows.map((row) => JSON.parse(String(row.payload)) as Archive);
+    },
+    archiveOverview: (limit) => {
+      assert();
+      const total = Number(db.prepare('SELECT count(*) AS n FROM runs').get()?.n);
+      // runs_time supplies the order. Extract only the visible rows' send counts.
+      const recent = db
+        .prepare(
+          `SELECT id,chat_key AS chatKey,started_at AS startedAt,status,
+        coalesce(json_extract(payload,'$.sent'),0) AS sent FROM runs ORDER BY started_at DESC,id LIMIT ?`,
+        )
+        .all(Math.min(100, Math.max(1, limit))) as unknown as Pick<
+        Archive,
+        'id' | 'chatKey' | 'startedAt' | 'status' | 'sent'
+      >[];
+      return { total, recent };
     },
     archiveById: (id) => {
       assert();

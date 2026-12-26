@@ -31,7 +31,14 @@ export function transportHttp(options: { token?: string; origins?: string[] } = 
   });
   app.use('/api/*', (c, next) =>
     bodyLimit({
-      maxSize: (c.req.path === '/api/extensions/import' ? 12 : c.req.method === 'POST' && /^\/api\/image-assets\/[^/]+$/.test(c.req.path) ? 10 : 2) * 1024 * 1024,
+      maxSize:
+        (c.req.path === '/api/extensions/import'
+          ? 12
+          : c.req.method === 'POST' && /^\/api\/image-assets\/[^/]+$/.test(c.req.path)
+            ? 10
+            : 2) *
+        1024 *
+        1024,
       onError: (c) => c.json({ error: { code: 'BODY_TOO_LARGE', message: '请求体超过上限' } }, 413),
     })(c, next),
   );
@@ -46,7 +53,7 @@ export function transportHttp(options: { token?: string; origins?: string[] } = 
     if (origin && options.origins?.includes(origin)) {
       c.header('Access-Control-Allow-Origin', origin);
       c.header('Vary', 'Origin');
-      c.header('Access-Control-Allow-Headers', 'content-type,authorization');
+      c.header('Access-Control-Allow-Headers', 'content-type,authorization,x-harness-events,prefer');
       c.header('Access-Control-Allow-Methods', 'GET,POST,PATCH,DELETE,OPTIONS');
     }
     if (c.req.method === 'OPTIONS') return c.body(null, 204);
@@ -73,27 +80,63 @@ export function transportHttp(options: { token?: string; origins?: string[] } = 
   app.get('/api/events', (c) => {
     if (!host) return c.json({ error: { code: 'NOT_READY', message: 'HTTP 插件未就绪' } }, 503);
     const activeHost = host;
+    const compact = c.req.header('X-Harness-Events') === 'refresh';
     return streamSSE(c, async (stream) => {
-      // 网络慢时限制积压；浏览器重连后获取完整状态，不依赖无界事件回放。
+      // Install the abort handler before the first write, including clients that leave during hello.
+      const closed = new Promise<void>((resolve) => stream.onAbort(resolve));
       let pending = 0;
-      const unsubscribe = activeHost.subscribe((event) => {
-        if (++pending > 100) {
+      let flushTimer: ReturnType<typeof setTimeout> | undefined;
+      const changes = new Map<string, { id: number; chatKey?: string }>();
+      const write = async (event: string, data: string, id?: number) => {
+        if (stream.aborted) return;
+        if (pending >= 100) return stream.abort();
+        pending++;
+        try {
+          await stream.writeSSE({ id: id === undefined ? undefined : String(id), event, data });
+        } catch {
           stream.abort();
+        } finally {
+          pending--;
+        }
+      };
+      const flush = async () => {
+        // A slow tab only needs one outstanding invalidation per type, not the model output.
+        const batch = [...changes];
+        changes.clear();
+        for (const [type, { id, chatKey }] of batch) {
+          if (stream.aborted) return;
+          await write(type, JSON.stringify({ chatKey }), id);
+        }
+        flushTimer = changes.size ? setTimeout(flush, 40) : undefined;
+      };
+      const unsubscribe = activeHost.subscribe((event) => {
+        if (stream.aborted) return;
+        if (!compact) {
+          void write(event.type, JSON.stringify(event), event.id);
           return;
         }
-        void stream
-          .writeSSE({ id: String(event.id), event: event.type, data: JSON.stringify(event) })
-          .catch(() => stream.abort())
-          .finally(() => pending--);
+        if (event.type === 'run.trace' || event.type === 'log') return;
+        const key = (event.payload as { chatKey?: unknown } | null)?.chatKey;
+        const previous = changes.get(event.type);
+        // Different scopes in one batch widen to all subscribers of this type.
+        const chatKey =
+          typeof key === 'string' && key.length <= 256 && (!previous || previous.chatKey === key)
+            ? key
+            : undefined;
+        changes.set(event.type, { id: event.id, chatKey });
+        if (changes.size > 100) return stream.abort();
+        flushTimer ??= setTimeout(flush, 40);
       });
       const timer = setInterval(() => {
-        void stream.writeSSE({ event: 'heartbeat', data: '{}' }).catch(() => stream.abort());
+        if (!pending) void write('heartbeat', '{}');
       }, 15000);
       try {
-        await stream.writeSSE({ event: 'hello', data: JSON.stringify({ revision: activeHost.revision }) });
-        await new Promise<void>((resolve) => stream.onAbort(resolve));
+        await write('hello', JSON.stringify({ revision: activeHost.revision }));
+        await closed;
       } finally {
         clearInterval(timer);
+        clearTimeout(flushTimer);
+        changes.clear();
         await unsubscribe();
       }
     });

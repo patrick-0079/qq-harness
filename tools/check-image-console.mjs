@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 const root = fileURLToPath(new URL('../', import.meta.url)),
   directory = path.resolve(root, 'image-console');
 if (!fs.existsSync(path.join(directory, 'src/server.js'))) throw Error('缺少仓库内的 image-console 工程');
-for (const args of [['scripts/check.js'], ['--test']]) {
+for (const args of [['scripts/check.js'], ['scripts/build-client.mjs'], ['--test']]) {
   const result = spawnSync(process.execPath, args, { cwd: directory, stdio: 'inherit', windowsHide: true });
   if (result.status !== 0) process.exit(result.status ?? 1);
 }

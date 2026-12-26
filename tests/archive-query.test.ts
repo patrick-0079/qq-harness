@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, expect, test, vi } from 'vitest';
-import type { Archive } from '@qq-harness/contracts';
+import type { Archive, OverviewDto } from '@qq-harness/contracts';
 import { findStoredArchive, storageService } from '@qq-harness/domain';
 import { createApplication } from '../apps/server/src/app.js';
 import { todayAccounting } from '../packages/extension-compat/src/archive-bridge.js';
@@ -231,3 +231,130 @@ test('indexed message statistics preserve unknown historical trigger rates, scop
     db.close();
   }
 });
+
+test.each(['sqlite', 'files'] as const)(
+  '%s dashboard counts all runs but only reads eight summaries',
+  async (storage) => {
+    const { store, app } = await boot(storage);
+    for (let i = 0; i < 30; i++) {
+      store.archive(
+        archive('overview-' + i, {
+          startedAt: 10000 + i,
+          endedAt: 11000 + i,
+          sent: i,
+          trace: [{ text: 'private trace'.repeat(1000), type: 'test', timestamp: 10000 + i }],
+        }),
+      );
+    }
+    const url = 'http://127.0.0.1/api/';
+    const alias = await app.request(url + 'chats/group%3A1', {
+      method: 'PATCH',
+      body: JSON.stringify({ alias: '列表别名' }),
+    });
+    expect(alias.status).toBe(200);
+    const all = vi.spyOn(store, 'archives');
+    const directory = vi.spyOn(store, 'chats');
+    const result = await app.request(url + 'overview');
+    expect(result.status).toBe(200);
+    const summary = (await result.json()) as OverviewDto;
+    expect(summary.archived).toBe(30);
+    expect(summary.recent).toHaveLength(8);
+    expect(summary.recent[0]).toEqual({
+      id: 'overview-29',
+      chatKey: 'group:1',
+      displayName: '列表别名',
+      sent: 29,
+      startedAt: 10029,
+      status: 'completed',
+    });
+    expect(summary.recent.at(-1)?.id).toBe('overview-22');
+    expect(JSON.stringify(summary)).not.toContain('private trace');
+    expect(all).not.toHaveBeenCalled();
+    expect(directory).not.toHaveBeenCalled();
+    store.archive(archive('overview-29', { startedAt: 10029, sent: 0 }));
+    expect(store.archiveOverview?.(1)).toMatchObject({ total: 30, recent: [{ id: 'overview-29', sent: 0 }] });
+  },
+);
+
+test('compact SSE coalesces bursts without logs, result bodies or dropped subscriptions', async () => {
+  const { app, runtime } = await boot();
+  const response = await app.request('http://127.0.0.1/api/events', {
+    headers: { 'X-Harness-Events': 'refresh' },
+  });
+  const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+  const until = async (type: string) => {
+    let frames = '';
+    while (!frames.includes('event: ' + type + '\n')) {
+      const { done, value } = await reader.read();
+      if (done) throw Error('event stream closed');
+      frames += value;
+    }
+    return frames;
+  };
+  try {
+    await until('hello');
+    const payload = { chatKey: 'group:1', result: 'unneeded'.repeat(10000) };
+    for (let i = 0; i < 250; i++) {
+      runtime.publish('run.trace', payload);
+      runtime.publish('test.changed', payload);
+    }
+    const first = await until('test.changed');
+    expect(first).toContain('data: {"chatKey":"group:1"}');
+    expect(first).not.toMatch(/run\.trace|unneeded/);
+    runtime.publish('test.changed', payload);
+    runtime.publish('test.changed', { chatKey: 'group:2' });
+    const second = await until('test.changed');
+    expect(second).toContain('data: {}');
+    runtime.publish('another.changed', {});
+    expect(await until('another.changed')).not.toContain('event: test.changed');
+  } finally {
+    await reader.cancel();
+  }
+});
+
+test('ordinary event streams still forward full event payloads', async () => {
+  const { app, runtime } = await boot();
+  const response = await app.request('http://127.0.0.1/api/events');
+  const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+  try {
+    expect((await reader.read()).value).toContain('event: hello');
+    runtime.publish('test.changed', { result: 'legacy payload' });
+    let frames = '';
+    while (!frames.includes('event: test.changed')) {
+      const chunk = await reader.read();
+      if (chunk.done) throw Error('event stream closed');
+      frames += chunk.value;
+    }
+    expect(frames).toContain('"payload":{"result":"legacy payload"}');
+  } finally {
+    await reader.cancel();
+  }
+});
+
+test.each(['sqlite', 'files'] as const)(
+  '%s archive list searches trace but sends it only on demand',
+  async (storage) => {
+    const { store, app } = await boot(storage);
+    const first = archive('with-trace', {
+      trace: [{ type: 'test', text: 'hidden-in-list', timestamp: 100 }],
+      reason: 'summary reason',
+    });
+    store.archive(first);
+    store.archive(archive('different'));
+    const url = 'http://127.0.0.1/api/archives';
+    const q = '?page=1&pageSize=1&query=hidden-in-list&chat=group%3A1';
+    const all = vi.spyOn(store, 'archives');
+    const summary = await (await app.request(url + q + '&view=summary')).json();
+    expect(all).not.toHaveBeenCalled();
+    expect(summary.items[0]).not.toHaveProperty('mode');
+    expect(summary).toMatchObject({
+      items: [{ id: first.id, reason: first.reason, usage: { input: 2, output: 3 }, sent: 1 }],
+      total: 1,
+      pageSize: 1,
+    });
+    expect(JSON.stringify(summary)).not.toContain('hidden-in-list');
+    expect(await (await app.request(url + q)).json()).toMatchObject({ items: [{ trace: first.trace }] });
+    expect(await (await app.request(url + '/with-trace/trace')).json()).toEqual(first.trace);
+    expect((await app.request(url + '/not-found/trace')).status).toBe(404);
+  },
+);

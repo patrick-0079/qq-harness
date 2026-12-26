@@ -84,7 +84,7 @@ export interface HostControl {
   install(definition: PluginDefinition, enabled?: boolean): void;
   listPlugins(): PluginInfo[];
   setEnabled(id: string, enabled: boolean): Promise<void>;
-  listRuns(): RunRecord[];
+  listRuns(options?: { includeResult?: boolean }): RunRecord[];
   submit<T>(request: RunRequest<T>): RunRecord;
   operation<T>(parent: RunContext, request: RunRequest<T>): Promise<RunRecord>;
   cancel(id: string): boolean;

@@ -4,6 +4,8 @@ import type { AdapterService, StorageService } from '@qq-harness/domain';
 export function chatNames(
   storage: Pick<StorageService, 'state' | 'setState'>,
   adapter: () => AdapterService | undefined,
+  lifetime?: AbortSignal,
+  changedNames?: () => void,
 ) {
   const cached = storage.state('console', 'chat-names');
   const names: Record<string, string> =
@@ -18,15 +20,18 @@ export function chatNames(
   let pending: Promise<void> | undefined;
   const refresh = async () => {
     const service = adapter();
-    if (!service?.connected() || Date.now() - refreshedAt < 60000) return;
     if (pending) return pending;
+    if (lifetime?.aborted || !service?.connected() || Date.now() - refreshedAt < 60000) return;
     refreshedAt = Date.now();
     pending = (async () => {
       let changed = false;
+      const timeout = AbortSignal.timeout(2000);
+      const signal = lifetime ? AbortSignal.any([lifetime, timeout]) : timeout;
       const results = await Promise.allSettled([
-        service.query('get_group_list', {}, AbortSignal.timeout(2000)),
-        service.query('get_friend_list', {}, AbortSignal.timeout(2000)),
+        service.query('get_group_list', {}, signal),
+        service.query('get_friend_list', {}, signal),
       ]);
+      if (lifetime?.aborted) return;
       for (const [index, result] of results.entries()) {
         if (result.status !== 'fulfilled' || !Array.isArray(result.value)) continue;
         for (const row of result.value as Record<string, unknown>[]) {
@@ -41,11 +46,18 @@ export function chatNames(
           changed = true;
         }
       }
-      if (changed) storage.setState('console', 'chat-names', names);
+      if (changed) {
+        storage.setState('console', 'chat-names', names);
+        changedNames?.();
+      }
     })().finally(() => {
       pending = undefined;
     });
     return pending;
   };
-  return { refresh, get: (key: string) => names[key] ?? '',list:()=>Object.entries(names).map(([chatKey,name])=>({chatKey,name})) };
+  return {
+    refresh,
+    get: (key: string) => names[key] ?? '',
+    list: () => Object.entries(names).map(([chatKey, name]) => ({ chatKey, name })),
+  };
 }

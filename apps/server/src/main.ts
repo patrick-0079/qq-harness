@@ -52,13 +52,22 @@ const application = await createApplication({
         .map((key) => key.trim())
         .filter(Boolean),
 });
-const staticRoot = path.join(process.env.HARNESS_RELEASE_DIR??path.join(root,'dist'),'console');
+const staticRoot = path.join(process.env.HARNESS_RELEASE_DIR ?? path.join(root, 'dist'), 'console');
 application.app.use('*', async (c, next) => {
   c.header(
     'Content-Security-Policy',
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
   );
   await next();
+  if (
+    c.res.status === 200 &&
+    /^\/assets\/[^/]+-[a-zA-Z0-9_-]{8}\.(?:js|css)$/.test(c.req.path) &&
+    !c.res.headers.get('Content-Type')?.includes('text/html')
+  ) {
+    c.header('Cache-Control', 'private, max-age=31536000, immutable');
+  } else if (c.res.headers.get('Content-Type')?.includes('text/html') || c.req.path === '/runtime.js') {
+    c.header('Cache-Control', 'no-cache');
+  }
 });
 application.app.use('*', serveStatic({ root: staticRoot }));
 application.app.get('*', serveStatic({ path: path.join(staticRoot, 'index.html') }));

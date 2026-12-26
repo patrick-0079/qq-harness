@@ -226,8 +226,12 @@ export class Runs {
     }
     return true;
   }
-  list(): RunRecord[] {
-    return [...this.records.values()].map((record) => structuredClone(record)).reverse();
+  list(options?: { includeResult?: boolean }): RunRecord[] {
+    const rows = [...this.records.values()].reverse();
+    // All fields other than result are scalars. Status panels only need the headers.
+    return options?.includeResult === false
+      ? rows.map(({ result: _result, ...record }) => record)
+      : rows.map((record) => structuredClone(record));
   }
   async wait(id: string): Promise<RunRecord> {
     const record = this.records.get(id);

@@ -33,10 +33,10 @@
     "desktop": "electron dist/desktop/main.mjs",
     "format": "prettier --write .",
     "build:extensions": "node scripts/build-extension-compat.mjs",
-    "pretest": "node scripts/build-extension-compat.mjs",
+    "pretest": "node scripts/build-extension-compat.mjs && node image-console/scripts/build-client.mjs",
     "pretypecheck": "node scripts/build-extension-compat.mjs",
-    "predev:server": "node scripts/build-extension-compat.mjs",
-    "predev": "node scripts/build-extension-compat.mjs",
+    "predev:server": "node scripts/build-extension-compat.mjs && node image-console/scripts/build-client.mjs",
+    "predev": "node scripts/build-extension-compat.mjs && node image-console/scripts/build-client.mjs",
     "test:v2-reference": "node scripts/build-extension-compat.mjs && node scripts/test-v2-reference.mjs"
   },
   "dependencies": {

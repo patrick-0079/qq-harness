@@ -45,7 +45,8 @@ for (const file of walk(path.join(root, 'packages/kernel/src'))) {
 for (const file of [
   ...walk(path.join(root, 'apps/console/src')),
   ...walk(path.join(root, 'packages/client-sdk/src')),
-  ...walk(path.join(root, 'plugins')).filter((file) => file.endsWith('client.tsx')),
+  ...walk(path.join(root, 'plugins')).filter((file) => file.endsWith('.tsx')),
+  ...walk(path.join(root, 'image-console/client')),
 ]) {
   const source = fs.readFileSync(file, 'utf8');
   for (const match of source.matchAll(/from\s+['"]([^'"]+)['"]/g)) {
@@ -55,6 +56,7 @@ for (const file of [
 }
 for (const file of [
   ...walk(path.join(root, 'apps')),
+  ...walk(path.join(root, 'image-console/client')),
   ...walk(path.join(root, 'packages')),
   ...walk(path.join(root, 'plugins')),
 ]) {

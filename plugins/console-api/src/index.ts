@@ -7,6 +7,7 @@ import { modelRoutes } from './models.js';
 import { redactConfigTree } from '@qq-harness/files';
 import {
   chatKeySchema,
+  type OverviewDto,
   incomingSchema,
   managementScopeSchema,
   toolSettingsSchema,
@@ -17,6 +18,7 @@ import {
   systemControlService,
   storageService,
   findStoredArchive,
+  summarizeArchive,
   adapterService,
   conversationService,
   memoryService,
@@ -58,7 +60,7 @@ export function consoleApi(demo: boolean) {
           invalid ? 400 : 409,
         );
       });
-      api.get('/api/status', (c) => {
+      const adapterStatus = () => {
         let adapter = { kind: 'unavailable', connected: false };
         try {
           const value = ctx.use(adapterService);
@@ -66,17 +68,47 @@ export function consoleApi(demo: boolean) {
         } catch {
           /* 插件诊断必须在适配器停用后仍可访问。 */
         }
+        return adapter;
+      };
+      api.get('/api/overview', (c) => {
+        // Render cached names immediately. A slow QQ contact refresh must never block the dashboard.
+        void manage.refreshNames().catch(() => {});
+        const limit = 8;
+        const { total, recent } =
+          storage.archiveOverview?.(limit) ??
+          (() => {
+            const all = storage.archives();
+            return { total: all.length, recent: all.slice(0, limit) };
+          })();
+        const names = manage.displayNames(recent.map((row) => row.chatKey));
+        return c.json({
+          activePlugins: ctx.host.listPlugins().filter((p) => p.status === 'active').length,
+          running: ctx.host.listRuns({ includeResult: false }).filter((r) => r.status === 'running').length,
+          adapter: adapterStatus(),
+          archived: total,
+          recent: recent.map(({ id, chatKey, status, sent, startedAt }) => ({
+            id,
+            chatKey,
+            status,
+            sent,
+            startedAt,
+            displayName: names.get(chatKey) || chatKey,
+          })),
+        } satisfies OverviewDto);
+      });
+      api.get('/api/status', (c) => {
+        const runs = ctx.host.listRuns({ includeResult: c.req.query('view') !== 'summary' });
+        const plugins = ctx.host.listPlugins();
         return c.json({
           revision: ctx.host.revision,
-          plugins: ctx.host.listPlugins(),
-          runs: ctx.host.listRuns(),
-          adapter,
-          paused: config.get().paused,
+          plugins,
+          runs,
+          adapter: adapterStatus(),
+          paused: config.section?.('paused') ?? config.get().paused,
           presence: ctx.use(systemControlService).get(),
           memoryMaintenance: {
-            active: ctx.host.listPlugins().some((p) => p.id === 'agent-memory' && p.status === 'active'),
-            runs: ctx.host.listRuns().filter((r) => r.mode === 'memory.agent' && r.status === 'running')
-              .length,
+            active: plugins.some((p) => p.id === 'agent-memory' && p.status === 'active'),
+            runs: runs.filter((r) => r.mode === 'memory.agent' && r.status === 'running').length,
           },
           demo,
         });
@@ -214,7 +246,8 @@ export function consoleApi(demo: boolean) {
         return c.json({ ok: true });
       });
       api.get('/api/chats', async (c) => {
-        await manage.refreshNames();
+        if (c.req.header('Prefer') === 'return=cached') void manage.refreshNames().catch(() => {});
+        else await manage.refreshNames();
         return c.json(manage.directory());
       });
       api.get('/api/chats/:chatKey/messages', (c) =>
@@ -241,28 +274,43 @@ export function consoleApi(demo: boolean) {
           keys = chat ? manage.scope(chat) : undefined;
         if (c.req.query('page')) {
           const q = manage.pagination(c.req.query());
-          return c.json(
-            storage.queryArchives
-              ? storage.queryArchives(keys, q)
-              : manage.paginate(
-                  storage
-                    .archives()
-                    .filter(
-                      (a) =>
-                        (!keys || keys.includes(a.chatKey)) &&
-                        (!q.status || a.status === q.status) &&
-                        (!q.query || JSON.stringify(a).includes(q.query)) &&
-                        a.startedAt >= (q.from ?? 0) &&
-                        a.startedAt <= (q.to ?? Infinity),
-                    ),
-                  q.page,
-                  q.pageSize,
-                ),
-          );
+          const compact = c.req.query('view') === 'summary';
+          if (compact && storage.queryArchiveSummaries) return c.json(storage.queryArchiveSummaries(keys, q));
+          const page = storage.queryArchives
+            ? storage.queryArchives(keys, q)
+            : manage.paginate(
+                storage
+                  .archives()
+                  .filter(
+                    (a) =>
+                      (!keys || keys.includes(a.chatKey)) &&
+                      (!q.status || a.status === q.status) &&
+                      (!q.query || JSON.stringify(a).includes(q.query)) &&
+                      a.startedAt >= (q.from ?? 0) &&
+                      a.startedAt <= (q.to ?? Infinity),
+                  ),
+                q.page,
+                q.pageSize,
+              );
+          if (!compact) return c.json(page);
+          return c.json({ ...page, items: page.items.map(summarizeArchive) });
         }
         return c.json(storage.archives().filter((a) => !keys || keys.includes(a.chatKey)));
       });
-      api.get('/api/runs', (c) => c.json(ctx.host.listRuns()));
+      api.get('/api/archives/:id/trace', (c) => {
+        const archive = findStoredArchive(storage, c.req.param('id'));
+        if (!archive) return c.json({ error: { message: '运行档案不存在' } }, 404);
+        return c.json(archive.trace);
+      });
+      api.get('/api/runs', (c) =>
+        c.json(
+          c.req.query('view') === 'active'
+            ? ctx.host
+                .listRuns({ includeResult: false })
+                .filter((run) => run.status === 'running' || run.status === 'queued')
+            : ctx.host.listRuns(),
+        ),
+      );
       api.post('/api/archives/:id/retry', (c) => {
         const archive = findStoredArchive(storage, c.req.param('id'));
         if (!archive) throw new Error('运行档案不存在');
@@ -402,6 +450,7 @@ export function consoleApi(demo: boolean) {
       });
       for (const prefix of [
         '/api/status',
+        '/api/overview',
         '/api/system',
         '/api/conversation',
         '/api/pause',

@@ -1192,8 +1192,34 @@ code {
 }
 @media (max-width: 550px) {
   .sidebar {
+    position: static;
+    width: auto;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 3px;
+    padding: 7px 10px 2px;
+    border: 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .sidebar .brand, .nav-item > span:first-child {
     display: none;
   }
+  .nav-item {
+    font-size: 12px;
+    color: #536758;
+    min-height: 39px;
+    white-space: nowrap;
+    padding: 6px 0;
+    gap: 3px;
+    margin: 0;
+  }
+  .nav-item[target="_blank"] {
+    grid-column: span 2;
+    min-height: 30px;
+    color: #587b6b;
+    font-size: 11px;
+  }
+  .nav-item[target="_blank"]::after { content: '↗'; }
   main {
     margin-left: 0;
   }
@@ -1201,7 +1227,8 @@ code {
     padding: 23px 14px;
   }
   .topbar {
-    padding: 0 17px;
+    height: 48px;
+    padding: 0 14px;
   }
   .topbar > div {
     gap: 8px;
@@ -1254,7 +1281,16 @@ code {
     width: 100%;
   }
   .search input {
-    width: 100%;
+    min-width: 0;
+    flex: 1;
+    font-size: 12px;
+  }
+  .search {
+    white-space: nowrap;
+  }
+  .tasks-panel > .search {
+    width: auto;
+    margin: 0 13px 14px;
   }
   .table-footer {
     padding: 14px;
@@ -1269,8 +1305,13 @@ code {
     padding: 15px 18px;
     flex-wrap: wrap;
   }
-  .dialog-footer > span:first-child {
+  .dialog-footer > span:first-child:not([role="status"]) {
     display: none;
+  }
+  #detail-actions > span {
+    flex-basis: 100%;
+    overflow-wrap: anywhere;
+    color: var(--green);
   }
   .field-grid {
     grid-template-columns: 1fr;
@@ -1414,4 +1455,8 @@ code {
   .settings-section {
     padding: 18px;
   }
+}
+/* Disable the inputs during a write without adding a new grid container. */
+fieldset.form-fields {
+  display: contents;
 }

@@ -15,11 +15,24 @@ export function copyImageRuntime(root: string, candidate: string) {
     const file = ownedChild(source, path.join(source, name));
     fs.copyFileSync(file, path.join(target, name), fs.constants.COPYFILE_EXCL);
   }
+  // The immutable service has prebuilt pages and production dependencies only.
+  const manifest = path.join(target, 'package.json');
+  const pkg = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+  if (typeof pkg.scripts?.start !== 'string') throw Error('图片服务缺少启动脚本');
+  pkg.scripts = { start: pkg.scripts.start };
+  fs.writeFileSync(manifest, JSON.stringify(pkg, null, 2) + '\n');
   // Do not include the workstation's environment, credentials, database, tests or dependencies.
-  for (const name of ['src', 'public']) {
+  for (const name of ['src', 'public', 'dist/client']) {
     const folder = ownedChild(source, path.join(source, name));
     for (const { file } of hashes(folder)) {
       if (!/\.(?:js|css|html)$/.test(file)) continue;
+      if (
+        name === 'dist/client' &&
+        !/^(?:(?:index|generate|balance|settings)\.html|(?:app|navigation|generate|balance|settings|shared-[A-Z0-9]{8})\.js)$/.test(
+          file,
+        )
+      )
+        continue;
       const destination = path.join(target, name, file);
       fs.mkdirSync(path.dirname(destination), { recursive: true });
       fs.copyFileSync(path.join(folder, file), destination, fs.constants.COPYFILE_EXCL);

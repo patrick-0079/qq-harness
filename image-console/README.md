@@ -6,12 +6,15 @@ GPT Image 2.6 Sunburst / Flare 已接入，价格随模型目录显示。生图�
 
 ## 启动与配置
 
-需要 Node.js 22.13+。首次执行 `npm ci` 安装参考图预处理依赖；前端无需编译。
+需要 Node.js 22.13+。四个页面均使用 React 19 和 TypeScript。首次安装时请保留开发依赖，源码目录执行 `npm start`、`npm run dev` 或 `npm test` 会先编译前端。QQ Harness 的发行包已包含构建结果，运行时无需安装 React 或编译工具。
 
 ```powershell
 cd D:\QQAgent\qq-harness\image-console
+npm ci
 npm start -- --port 8080
 ```
+
+前端源码位于 `client/`，样式位于 `public/`。修改组件后执行 `npm run typecheck` 和 `npm run build`，刷新页面即可。构建会在 `dist/client/` 生成预渲染页面与共享脚本。预渲染只生成页面结构，实际任务和配置由浏览器连接本地服务后读取。
 
 打开 http://127.0.0.1:8080。在独立的「运行设置」页面填写对应供应商密钥，或者直接编辑自动创建的 `data/config.json`：
 

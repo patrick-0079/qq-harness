@@ -30,7 +30,15 @@ function fixture() {
     'server/main.mjs': 'export const fixture=true;',
     'console/index.html': '<p>已验收</p>',
     'image-console/src/server.js': 'export const fixture=true;',
-    'image-console/public/index.html': '<p>Image Console</p>',
+    'image-console/dist/client/generate.html': 'fixture',
+    'image-console/dist/client/settings.html': 'fixture',
+    'image-console/dist/client/balance.html': 'fixture',
+    'image-console/dist/client/app.js': 'fixture',
+    'image-console/dist/client/generate.js': 'fixture',
+    'image-console/dist/client/settings.js': 'fixture',
+    'image-console/dist/client/balance.js': 'fixture',
+    'image-console/dist/client/navigation.js': 'fixture',
+    'image-console/dist/client/index.html': '<p>Image Console</p>',
     'image-console/package.json': '{}',
     'image-console/package-lock.json': '{}',
     'image-console/node_modules/sharp/package.json': '{}',
@@ -98,9 +106,9 @@ test('正式版本切换先预览，锁定停机数据、保留启动配置，�
   };
   expect(applied.applied).toBe(true);
   expect(fs.readFileSync(path.join(applied.release, 'server/main.mjs'), 'utf8')).toContain('fixture');
-  expect(fs.readFileSync(path.join(applied.release, 'image-console/public/index.html'), 'utf8')).toContain(
-    'Image Console',
-  );
+  expect(
+    fs.readFileSync(path.join(applied.release, 'image-console/dist/client/index.html'), 'utf8'),
+  ).toContain('Image Console');
   expect(JSON.parse(fs.readFileSync(path.join(f.data, 'launch.json'), 'utf8'))).toMatchObject({
     token: '',
     custom: '保留字段',
@@ -117,8 +125,11 @@ test('图片服务仅复制运行文件，拒绝覆盖已有目录或向发布�
     source = path.join(f.root, 'image-console');
   for (const file of [
     'src/server.js',
-    'public/app.js',
-    'public/index.html',
+    'dist/client/app.js',
+    'dist/client/shared-J3NF2ZZ3.js',
+    'dist/client/index.html',
+    'dist/client/unrelated.js',
+    'client/source.tsx',
     'public/style.css',
     'package.json',
     'package-lock.json',
@@ -129,17 +140,32 @@ test('图片服务仅复制运行文件，拒绝覆盖已有目录或向发布�
     'test/smoke.js',
   ]) {
     fs.mkdirSync(path.dirname(path.join(source, file)), { recursive: true });
-    fs.writeFileSync(path.join(source, file), file);
+    fs.writeFileSync(
+      path.join(source, file),
+      file === 'package.json'
+        ? JSON.stringify({
+            scripts: {
+              start: 'node src/server.js',
+              prestart: 'npm run build',
+              build: 'node scripts/build-client.mjs',
+            },
+          })
+        : file,
+    );
   }
   const target = path.join(f.root, 'var/builds/new');
   fs.mkdirSync(path.join(target, 'server'), { recursive: true });
   fs.writeFileSync(path.join(target, 'server/main.mjs'), '');
   const packed = copyImageRuntime(f.root, target);
+  expect(JSON.parse(fs.readFileSync(path.join(packed, 'package.json'), 'utf8')).scripts).toEqual({
+    start: 'node src/server.js',
+  });
   expect(hashes(packed).map((row) => row.file)).toEqual([
+    'dist/client/app.js',
+    'dist/client/index.html',
+    'dist/client/shared-J3NF2ZZ3.js',
     'package-lock.json',
     'package.json',
-    'public/app.js',
-    'public/index.html',
     'public/style.css',
     'src/server.js',
   ]);

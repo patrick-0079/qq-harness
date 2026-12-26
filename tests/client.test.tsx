@@ -122,3 +122,43 @@ test('提供者单独换代会重建传递依赖，重建失败时不能留下�
     await host.stop();
   }
 });
+
+test('客户端并行读取模块后按依赖安装，一次通知且重复快照不触发渲染', async () => {
+  const loads: string[] = [],
+    starts: string[] = [];
+  let resume!: () => void;
+  const ready = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  const host = new ClientHost(async ({ id }) => {
+    loads.push(id);
+    await ready;
+    return {
+      id,
+      requires: id === 'child' ? ['base'] : [],
+      setup() {
+        starts.push(id);
+      },
+    };
+  });
+  let renders = 0;
+  const unsubscribe = host.subscribe(() => renders++);
+  try {
+    const descriptors = [descriptor('base'), descriptor('child')];
+    const loading = host.sync(descriptors);
+    await Promise.resolve();
+    expect(loads).toEqual(['base', 'child']);
+    expect(starts).toEqual([]);
+    resume();
+    await loading;
+    expect(starts).toEqual(['base', 'child']);
+    expect(renders).toBe(1);
+    await host.sync(descriptors);
+    expect(loads).toHaveLength(2);
+    expect(renders).toBe(1);
+  } finally {
+    resume();
+    unsubscribe();
+    await host.stop();
+  }
+});

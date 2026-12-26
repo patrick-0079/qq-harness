@@ -75,10 +75,12 @@ function NavigationItem({ page, children, collapsed }: { page: Page; children: P
         >
           {link}
         </Popover>
-      ) : (
-        <Tooltip title={collapsed ? page.value.title : undefined} placement="right">
+      ) : collapsed ? (
+        <Tooltip title={page.value.title} placement="right">
           {link}
         </Tooltip>
+      ) : (
+        link
       )}
       {!collapsed && children.length > 0 && pathname.startsWith(page.value.path + '/') && (
         <div className="sidebar-children">
@@ -127,9 +129,16 @@ export function Sidebar({
         <Slot point="shell.nav.extra" />
       </nav>
       <div className="sidebar-bottom">
-        <div className="sidebar-connection" title={connection}>
+        <div
+          className="sidebar-connection"
+          role="group"
+          aria-live="polite"
+          aria-atomic="true"
+          aria-label={`控制台实时更新${connection}`}
+          title={`控制台实时更新${connection}`}
+        >
           <i data-connected={connection === '已连接'} />
-          <span>{connection}</span>
+          <span>实时更新 · {connection}</span>
         </div>
         {onCollapse && (
           <Action

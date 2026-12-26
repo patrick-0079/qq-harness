@@ -34,6 +34,8 @@ npm start
 
 打开 [控制台](http://127.0.0.1:3310)。默认使用 mock 消息适配器与 mock 模型，**不会发送真实 QQ 消息，也不会产生模型费用**。会话页可以发送演示消息，执行真实的插件、模式、工具、队列与 SQLite 留档流程。
 
+QQ Harness 和内置的 [Image Console](image-console/README.md) 前端均使用 React 19 与 TypeScript。根目录的 `npm run build` 会一起构建两个前端。独立开发图片服务时请先在 `image-console/` 运行 `npm ci`。详见[控制台加载、连接恢复和性能复测](doc/react-console-20261226.md)。
+
 开发时运行 `npm run dev`：后端 3310，Vite 前端 5310，前端通过 proxy 访问后端。生产前后端分别构建，headless 后端可单独运行；发行版可由 Hono 同源提供前端静态产物。
 
 ```powershell

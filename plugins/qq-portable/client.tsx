@@ -1,6 +1,6 @@
+import { lazy } from 'react';
 import { defineClientPlugin } from '@qq-harness/client-sdk';
-import { QqPortablePage } from './page.js';
-import './style.css';
+const QqPortablePage = lazy(() => import('./page.js').then((m) => ({ default: m.QqPortablePage })));
 
 export default defineClientPlugin({
   id: 'qq-portable',

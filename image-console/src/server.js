@@ -21,6 +21,7 @@ import { randomUUID } from "node:crypto";
 import { BalanceService } from "./balance.js";
 
 const publicDir = fileURLToPath(new URL("../public/", import.meta.url));
+const clientDir = fileURLToPath(new URL("../dist/client/", import.meta.url));
 const mime = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -110,9 +111,20 @@ export function createApplication({
   const balances = new BalanceService(manager, balanceOptions);
   if (!store.getMeta("instanceId")) store.setMeta("instanceId", randomUUID());
   const streams = new Set();
+  const subscribers = new Set();
+  let pendingChange;
   const notify = () => {
+    // Preserve the original event stream. React only needs one invalidation per burst.
     for (const res of streams) {
-      if (!res.write("event: change\ndata: {}\n\n")) res.end();
+      if (!subscribers.has(res) && !res.write("event: change\ndata: {}\n\n")) res.end();
+    }
+    if (subscribers.size && !pendingChange) {
+      pendingChange = setTimeout(() => {
+        pendingChange = undefined;
+        for (const res of subscribers) {
+          if (!res.write("event: change\ndata: {}\n\n")) res.end();
+        }
+      }, 40);
     }
   };
   manager.on("change", notify);
@@ -311,15 +323,18 @@ export function createApplication({
           Connection: "keep-alive",
           "X-Accel-Buffering": "no",
         });
-        res.write("event: change\ndata: {}\n\n");
+        const subscribed = url.searchParams.get("subscribe") === "changes";
+        res.write(subscribed ? "event: hello\ndata: {}\n\n" : "event: change\ndata: {}\n\n");
         streams.add(res);
+        if (subscribed) subscribers.add(res);
         const heartbeat = setInterval(
-          () => res.write(": heartbeat\n\n"),
+          () => res.write(subscribed ? "event: heartbeat\ndata: {}\n\n" : ": heartbeat\n\n"),
           20000,
         );
         res.on("close", () => {
           clearInterval(heartbeat);
           streams.delete(res);
+          subscribers.delete(res);
         });
         return;
       }
@@ -346,9 +361,14 @@ export function createApplication({
             return json(manager.retryCallback(id), 202);
         }
       }
-      if (req.method === "GET" && staticFiles[path]) {
-        const [file, extension] = staticFiles[path];
-        const bytes = await readFile(join(publicDir, file));
+      const shared = /^\/shared-[A-Z0-9]{8}\.js$/.test(path);
+      if (req.method === "GET" && (shared || Object.hasOwn(staticFiles, path))) {
+        const [file, extension] = shared ? [path.slice(1), ".js"] : staticFiles[path];
+        const bytes = await readFile(join(extension === ".css" ? publicDir : clientDir, file)).catch(error => {
+          if (error.code === "ENOENT") throw new AppError("前端资源不存在，请重新构建或刷新页面", 404);
+          throw error;
+        });
+        if (shared) res.setHeader("Cache-Control", "private, max-age=31536000, immutable");
         res.writeHead(200, { "Content-Type": mime[extension] });
         return res.end(bytes);
       }
@@ -399,6 +419,8 @@ export function createApplication({
     async close() {
       if (closed) return;
       closed = true;
+      manager.off("change", notify);
+      clearTimeout(pendingChange);
       for (const res of streams) res.end();
       await balances.close();
       await manager.stop();

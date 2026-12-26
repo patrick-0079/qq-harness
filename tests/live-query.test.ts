@@ -24,7 +24,10 @@ test('SSE decodes split CRLF and UTF-8, cancels the stream and skips later event
     events.push([type, payload]);
     if (type !== 'hello') scope.abort();
   }, AbortSignal.timeout(1000));
-  expect(events).toEqual([['hello', undefined], ['update', '月']]);
+  expect(events).toEqual([
+    ['hello', undefined],
+    ['update', '月'],
+  ]);
   expect(cancel).toHaveBeenCalledOnce();
   expect(stream.locked).toBe(false);
 });
@@ -88,4 +91,97 @@ test('scoped event bursts refresh only subscribed records; tasks and legacy refr
   live.dispose();
   unsubscribe.forEach((off) => off());
   client.clear();
+});
+
+test('one hello per connection, a missing heartbeat cancels the reader and reconnects', async () => {
+  vi.useFakeTimers();
+  const abort = new AbortController();
+  const cancel = vi.fn();
+  const events: [string, unknown][] = [];
+  const disconnected = vi.fn();
+  let revision = 0;
+  const fetch = vi.fn(
+    async () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(
+              new TextEncoder().encode(
+                'event: hello\ndata: {"revision":' + ++revision + '}\n\nevent: heartbeat\ndata: {}\n\n',
+              ),
+            );
+          },
+          cancel,
+        }),
+      ),
+  );
+  vi.stubGlobal('fetch', fetch);
+  const running = new ApiClient(() => '').events(
+    (type, payload) => {
+      events.push([type, payload]);
+      if (revision === 2) abort.abort();
+    },
+    abort.signal,
+    { compact: true, onDisconnect: disconnected },
+  );
+  await vi.advanceTimersByTimeAsync(44999);
+  expect(events).toEqual([['hello', { revision: 1 }]]);
+  expect(fetch).toHaveBeenCalledWith(
+    '/api/events',
+    expect.objectContaining({
+      headers: { 'X-Harness-Events': 'refresh' },
+    }),
+  );
+  expect(disconnected).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(501);
+  await running;
+  expect(events).toEqual([
+    ['hello', { revision: 1 }],
+    ['hello', { revision: 2 }],
+  ]);
+  expect(cancel).toHaveBeenCalledTimes(2);
+  expect(disconnected).toHaveBeenCalledOnce();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test('a query in flight receives one trailing update, never losing a newer snapshot', async () => {
+  vi.useFakeTimers();
+  const client = new QueryClient();
+  const live = createQueryEventInvalidator(client);
+  let release!: (value: string) => void;
+  const pending = new Promise<string>((resolve) => {
+    release = resolve;
+  });
+  const read = vi.fn().mockReturnValueOnce(pending).mockResolvedValue('new');
+  const observer = new QueryObserver(client, {
+    queryKey: ['overview'],
+    queryFn: read,
+    meta: { events: ['changed'] },
+  });
+  const stop = observer.subscribe(() => {});
+  for (let i = 0; i < 250; i++) live.event('changed');
+  await vi.advanceTimersByTimeAsync(350);
+  expect(read).toHaveBeenCalledOnce();
+  release('old');
+  await vi.advanceTimersByTimeAsync(1);
+  expect(observer.getCurrentResult().data).toBe('new');
+  expect(read).toHaveBeenCalledTimes(2);
+  live.dispose();
+  stop();
+  client.clear();
+});
+
+test('failed streams back off and disposal cancels a pending retry', async () => {
+  vi.useFakeTimers();
+  const fetch = vi.fn(async () => new Response(null, { status: 503 }));
+  vi.stubGlobal('fetch', fetch);
+  const abort = new AbortController();
+  const running = new ApiClient(() => '').events(() => {}, abort.signal);
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(fetch).toHaveBeenCalledTimes(3);
+  abort.abort();
+  await running;
+  await vi.advanceTimersByTimeAsync(20000);
+  expect(fetch).toHaveBeenCalledTimes(3);
+  expect(vi.getTimerCount()).toBe(0);
 });

@@ -8,6 +8,7 @@ function Presence() {
     [notice, setNotice] = useState('');
   const query = useQuery({
     queryKey: ['system', 'presence'],
+    meta: { events: ['config.changed', 'system.presence'] },
     queryFn: ({ signal }) => host.api.request<SystemPresence>('/api/system/presence', { signal }),
   });
   const change = async () => {

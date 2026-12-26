@@ -232,7 +232,7 @@ export class Runtime implements HostControl {
   }
   submit: HostControl['submit'] = (request) => this.runs.submit(request);
   operation: HostControl['operation'] = (parent, request) => this.runs.operation(parent, request);
-  listRuns: HostControl['listRuns'] = () => this.runs.list();
+  listRuns: HostControl['listRuns'] = (options) => this.runs.list(options);
   cancel: HostControl['cancel'] = (id) => this.runs.cancel(id);
   wait: HostControl['wait'] = (id) => this.runs.wait(id);
   async stop(): Promise<void> {

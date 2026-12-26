@@ -3,7 +3,7 @@ import path from 'node:path';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { definePlugin } from '@qq-harness/plugin-sdk';
 import { chatKeySchema, incomingSchema, type Archive, type StoredMessage } from '@qq-harness/contracts';
-import { storageService, memoryRepository, memoryTextMessage } from '@qq-harness/domain';
+import { storageService, memoryRepository, memoryTextMessage, summarizeArchive } from '@qq-harness/domain';
 import { fileMemoryRepository } from './memory.js';
 import { appendJsonl, readJson, readJsonl, writeJsonAtomic } from '@qq-harness/files';
 
@@ -50,6 +50,53 @@ export function storageFile(dataDir: string) {
       };
       const archiveDir = path.join(dataDir, 'sessions', 'archive');
       fs.mkdirSync(archiveDir, { recursive: true });
+      const index = path.join(dataDir, 'sessions', 'index.jsonl');
+      const archiveById = (id: string) => {
+        if (!/^[a-zA-Z0-9_-]+$/.test(id)) return undefined;
+        const file = path.join(archiveDir, id + '.json.gz');
+        return fs.existsSync(file)
+          ? (JSON.parse(gunzipSync(fs.readFileSync(file)).toString('utf8')) as Archive)
+          : undefined;
+      };
+      type Header = Pick<Archive, 'id' | 'chatKey' | 'startedAt' | 'endedAt' | 'status' | 'sent'>;
+      const header = ({ id, chatKey, startedAt, endedAt, status, sent }: Archive): Header => ({
+        id,
+        chatKey,
+        startedAt,
+        endedAt,
+        status,
+        sent,
+      });
+      let overview: Map<string, Header> | undefined;
+      const readIndex = () => {
+        const entries = new Map<string, Header>();
+        const files = new Set(
+          fs
+            .readdirSync(archiveDir)
+            .filter((file) => /^[a-zA-Z0-9_-]+\.json\.gz$/.test(file))
+            .map((file) => file.slice(0, -8)),
+        );
+        try {
+          for (const row of readJsonl(index) as Header[]) {
+            if (files.has(row?.id) && Number.isFinite(row.startedAt)) entries.set(row.id, row);
+          }
+        } catch {
+          // Reconstruct missing or damaged index rows from the authoritative archive files.
+        }
+        for (const id of files) {
+          if (entries.has(id)) continue;
+          const value = archiveById(id);
+          if (value) entries.set(id, header(value));
+        }
+        return entries;
+      };
+      let ordered: Header[] | undefined;
+      const orderedHeaders = () => {
+        const entries = (overview ??= readIndex());
+        return (ordered ??= [...entries.values()].sort(
+          (a, b) => b.startedAt - a.startedAt || a.id.localeCompare(b.id),
+        ));
+      };
       ctx.provide(storageService, {
         updateMessage: (key, localId, patch) => {
           ctx.assertActive();
@@ -194,21 +241,48 @@ export function storageFile(dataDir: string) {
           const temp = file + '.' + process.pid + '.tmp';
           fs.writeFileSync(temp, gzipSync(JSON.stringify(archive)));
           fs.renameSync(temp, file);
-          appendJsonl(path.join(dataDir, 'sessions', 'index.jsonl'), {
-            id: archive.id,
-            chatKey: archive.chatKey,
-            startedAt: archive.startedAt,
-            endedAt: archive.endedAt,
-            status: archive.status,
-          });
+          const row = header(archive);
+          overview?.set(archive.id, row);
+          ordered = undefined;
+          appendJsonl(index, row);
           ctx.host.publish('archives.changed', { chatKey: archive.chatKey });
         },
-        archiveById: (id) => {
-          if (!/^[a-zA-Z0-9_-]+$/.test(id)) return undefined;
-          const file = path.join(archiveDir, id + '.json.gz');
-          return fs.existsSync(file)
-            ? (JSON.parse(gunzipSync(fs.readFileSync(file)).toString('utf8')) as Archive)
-            : undefined;
+        archiveById,
+        archiveOverview: (limit) => {
+          ctx.assertActive();
+          const entries = orderedHeaders();
+          const recent = entries.slice(0, Math.min(100, Math.max(1, limit))).map((row) => {
+            // Old JSONL indexes lack sent. Only open archives that will actually be displayed.
+            if (!Number.isFinite(row.sent)) row.sent = archiveById(row.id)?.sent ?? 0;
+            const { id, chatKey, startedAt, status, sent } = row;
+            return { id, chatKey, startedAt, status, sent };
+          });
+          return { total: entries.length, recent };
+        },
+        queryArchiveSummaries: (keys, q) => {
+          ctx.assertActive();
+          const scope = keys ? new Set(keys) : undefined;
+          const items = [];
+          let total = 0;
+          const start = (q.page - 1) * q.pageSize;
+          for (const row of orderedHeaders()) {
+            if (
+              (scope && !scope.has(row.chatKey)) ||
+              (q.status && row.status !== q.status) ||
+              row.startedAt < (q.from ?? 0) ||
+              row.startedAt > (q.to ?? Infinity)
+            )
+              continue;
+            // Only a free text search needs the full contents of off-page files.
+            const selected = total >= start && items.length < q.pageSize;
+            if (selected || q.query) {
+              const archive = archiveById(row.id);
+              if (!archive || (q.query && !JSON.stringify(archive).includes(q.query))) continue;
+              if (selected) items.push(summarizeArchive(archive));
+            }
+            total++;
+          }
+          return { items, total, page: q.page, pageSize: q.pageSize };
         },
         archives: (chatKey) =>
           fs

@@ -56,7 +56,7 @@ export function sourceFingerprint(root: string) {
     }
   const service = path.resolve(root, 'image-console');
   if (fs.existsSync(service)) {
-    for (const dir of ['src', 'public', 'test', 'scripts'])
+    for (const dir of ['src', 'client', 'public', 'test', 'scripts'])
       if (fs.existsSync(path.join(service, dir)))
         entries.push(
           ...hashes(path.join(service, dir)).map((row) => ({
@@ -64,7 +64,7 @@ export function sourceFingerprint(root: string) {
             file: 'image-console/' + dir + '/' + row.file,
           })),
         );
-    for (const name of ['package.json', 'package-lock.json'])
+    for (const name of ['package.json', 'package-lock.json', 'tsconfig.json'])
       if (fs.existsSync(path.join(service, name))) {
         const bytes = fs.readFileSync(path.join(service, name));
         entries.push({ file: 'image-console/' + name, sha256: sha(bytes), bytes: bytes.length });

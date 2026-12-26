@@ -1,3 +1,4 @@
+import { streamEvents, type EventStreamOptions } from './events.js';
 import * as React from 'react';
 import {
   createContext,
@@ -180,78 +181,17 @@ export class ApiClient {
     }
     return response.blob();
   }
-  async events(onEvent: (type: string, payload?: unknown) => void, signal: AbortSignal): Promise<void> {
-    if (this.signal) signal = AbortSignal.any([this.signal, signal]);
-    while (!signal.aborted) {
-      try {
-        const response = await fetch('/api/events', {
-          signal,
-          headers: this.token() ? { Authorization: `Bearer ${this.token()}` } : {},
-        });
-        if (!response.ok || !response.body) {
-          await response.body?.cancel().catch(() => {});
-          throw new Error(`SSE HTTP ${response.status}`);
-        }
-        const reader = response.body.getReader();
-        try {
-          signal.throwIfAborted();
-          // 重连时拉完整快照，避免依赖事件回放范围。
-          onEvent('hello');
-          const decoder = new TextDecoder();
-          let buffer = '';
-          let endedWithCR = false;
-          while (!signal.aborted) {
-            const chunk = await reader.read();
-            if (chunk.done || signal.aborted) break;
-            let decoded = decoder.decode(chunk.value, { stream: true });
-            if (!decoded) continue;
-            // A CRLF can straddle network chunks, including the event terminator.
-            if (endedWithCR && decoded.startsWith('\n')) decoded = decoded.slice(1);
-            endedWithCR = decoded.endsWith('\r');
-            buffer += decoded.replace(/\r\n?/g, '\n');
-            let index: number;
-            while (!signal.aborted && (index = buffer.indexOf('\n\n')) >= 0) {
-              if (index > 2 * 1024 * 1024) throw new Error('SSE 消息过大');
-              const event = buffer.slice(0, index);
-              buffer = buffer.slice(index + 2);
-              const type = /^event:\s*(.+)$/m.exec(event)?.[1];
-              if (type && type !== 'heartbeat') {
-                const data = event
-                  .split('\n')
-                  .filter((line) => line.startsWith('data:'))
-                  .map((line) => line.slice(5).trimStart())
-                  .join('\n');
-                let payload: unknown;
-                try {
-                  const parsed: unknown = JSON.parse(data);
-                  payload =
-                    parsed && typeof parsed === 'object' && 'payload' in parsed ? parsed.payload : parsed;
-                } catch {
-                  /* A malformed event still supports legacy refresh without exposing its data. */
-                }
-                onEvent(type, payload);
-              }
-            }
-            if (buffer.length > 2 * 1024 * 1024) throw new Error('SSE 消息过大');
-          }
-        } finally {
-          await reader.cancel().catch(() => {});
-          reader.releaseLock();
-        }
-      } catch {
-        if (signal.aborted) return;
-      }
-      if (signal.aborted) return;
-      await new Promise<void>((resolve) => {
-        const finish = () => {
-          clearTimeout(timer);
-          signal.removeEventListener('abort', finish);
-          resolve();
-        };
-        const timer = setTimeout(finish, 1000);
-        signal.addEventListener('abort', finish, { once: true });
-      });
-    }
+  events(
+    onEvent: (type: string, payload?: unknown) => void,
+    signal: AbortSignal,
+    options: EventStreamOptions = {},
+  ): Promise<void> {
+    return streamEvents(
+      this.token,
+      onEvent,
+      this.signal ? AbortSignal.any([this.signal, signal]) : signal,
+      options,
+    );
   }
 }
 interface Owned<T> {
@@ -274,6 +214,7 @@ export class ClientHost {
   private listeners = new Set<() => void>();
   private version = 0;
   private batching = false;
+  private dirty = false;
   private operations: Promise<void> = Promise.resolve();
   readonly errors = new Map<string, string>();
   constructor(
@@ -296,8 +237,13 @@ export class ClientHost {
   };
   snapshot = () => this.version;
   private changed() {
+    if (this.batching) {
+      this.dirty = true;
+      return;
+    }
+    this.dirty = false;
     this.version++;
-    if (!this.batching) for (const listener of this.listeners) listener();
+    for (const listener of this.listeners) listener();
   }
   listPages() {
     return [...this.pages.values()]
@@ -340,32 +286,50 @@ export class ClientHost {
           }
         }
       }
+      for (const id of this.errors.keys()) {
+        if (!desired.has(id)) {
+          this.errors.delete(id);
+          this.changed();
+        }
+      }
       for (const id of [...this.active.keys()].reverse()) if (invalid.has(id)) await this.unload(id);
-      const pending = [...desired.values()].filter((plugin) => !this.active.has(plugin.id));
-      for (let pass = 0; pending.length && pass <= desired.size; pass++) {
-        for (let index = pending.length - 1; index >= 0; index--) {
-          const descriptor = pending[index]!;
+      const missing = [...desired.values()].filter((descriptor) => !this.active.has(descriptor.id));
+      if (!missing.length) return;
+      // Fetch independent modules concurrently. Only setup is ordered by declared dependencies.
+      const loaded = await Promise.all(
+        missing.map(async (descriptor) => {
           try {
             const plugin = await this.load(descriptor);
             if (plugin.id !== descriptor.id) throw new Error('客户端插件 ID 与清单不一致');
-            if (plugin.requires?.some((requirement) => !this.active.has(requirement))) continue;
-            pending.splice(index, 1);
+            return { descriptor, plugin };
+          } catch (error) {
+            this.errors.set(descriptor.id, error instanceof Error ? error.message : String(error));
+            return undefined;
+          }
+        }),
+      );
+      const pending = loaded.filter((item) => item !== undefined);
+      while (pending.length) {
+        const count = pending.length;
+        for (let index = pending.length - 1; index >= 0; index--) {
+          const { descriptor, plugin } = pending[index]!;
+          if (plugin.requires?.some((requirement) => !this.active.has(requirement))) continue;
+          pending.splice(index, 1);
+          try {
             await this.activate(plugin, signature(descriptor), descriptor.client?.css);
             this.errors.delete(plugin.id);
           } catch (error) {
             this.errors.set(descriptor.id, error instanceof Error ? error.message : String(error));
-            const failedIndex = pending.findIndex((item) => item.id === descriptor.id);
-            if (failedIndex >= 0) pending.splice(failedIndex, 1);
           }
         }
+        if (count === pending.length) break;
       }
-      for (const plugin of pending) this.errors.set(plugin.id, '客户端依赖未就绪');
-      this.batching = false;
+      for (const { plugin } of pending) this.errors.set(plugin.id, '客户端依赖未就绪');
       this.changed();
     });
     const complete = operation.finally(() => {
       this.batching = false;
-      this.changed();
+      if (this.dirty) this.changed();
     });
     this.operations = complete.catch(() => {});
     return complete;
@@ -478,6 +442,16 @@ export function useHost() {
   const host = useContext(HostContext);
   if (!host) throw new Error('客户端插件宿主未挂载');
   return host;
+}
+/** Keep the input responsive but wait for a short pause before a server-side search. */
+export function useSearchValue(value: string) {
+  const [term, setTerm] = React.useState(value);
+  React.useEffect(() => {
+    if (value === term) return;
+    const timer = setTimeout(() => setTerm(value), 200);
+    return () => clearTimeout(timer);
+  }, [value, term]);
+  return term;
 }
 export function useHostVersion() {
   const host = useHost();

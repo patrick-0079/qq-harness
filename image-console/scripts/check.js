@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 for (const dir of ['src', 'public', 'test', 'scripts']) {
-  for (const name of readdirSync(join(root, dir)).filter(name => name.endsWith('.js'))) {
+  for (const name of readdirSync(join(root, dir)).filter(name => /\.m?js$/.test(name))) {
     const result = spawnSync(process.execPath, ['--check', join(root, dir, name)], { stdio: 'inherit' });
     if (result.status !== 0) process.exit(result.status || 1);
   }

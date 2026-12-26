@@ -2,13 +2,7 @@ import { Action } from '@qq-harness/client-sdk';
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Drawer, useHost } from '@qq-harness/client-sdk';
-export function ContactPicker({
-  close,
-  selected,
-}: {
-  close: () => void;
-  selected: (key: string) => void;
-}) {
+export function ContactPicker({ close, selected }: { close: () => void; selected: (key: string) => void }) {
   const host = useHost(),
     [search, setSearch] = useState(''),
     [kind, setKind] = useState('all'),
@@ -17,6 +11,7 @@ export function ContactPicker({
     [pending, setPending] = useState(false);
   const query = useQuery({
     queryKey: ['console-chats', 'contacts'],
+    meta: { events: ['adapter.changed', 'chat-names.changed'] },
     queryFn: ({ signal }) =>
       host.api.request<{
         connected: boolean;
@@ -79,9 +74,7 @@ export function ContactPicker({
             disabled={pending}
             onClick={() => void add(row.chatKey)}
           >
-            <span
-              className={`directory-avatar ${row.chatKey.startsWith('group:') ? 'group' : 'private'}`}
-            >
+            <span className={`directory-avatar ${row.chatKey.startsWith('group:') ? 'group' : 'private'}`}>
               {row.name.slice(0, 1)}
             </span>
             <span>
@@ -97,9 +90,11 @@ export function ContactPicker({
           <div className="empty">
             {query.isFetching
               ? '正在读取 QQ 联系人…'
-              : query.data?.connected
-                ? '没有匹配的群或好友'
-                : 'QQ 尚未连接，可在下方手工添加'}
+              : query.error
+                ? '暂时无法获取联系人，可在下方手工添加'
+                : query.data?.connected
+                  ? '没有匹配的群或好友'
+                  : 'QQ 尚未连接，可在下方手工添加'}
           </div>
         ) : null}
       </div>

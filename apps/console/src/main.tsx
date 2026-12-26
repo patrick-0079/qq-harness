@@ -1,5 +1,5 @@
 import { Action } from '@qq-harness/client-sdk';
-import { StrictMode, Suspense, useEffect, useState } from 'react';
+import { StrictMode, Suspense, startTransition, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { QueryClientProvider } from '@tanstack/react-query';
@@ -23,13 +23,14 @@ import './layout.css';
 import { ThemeSelector } from './theme.js';
 import { Sidebar } from './sidebar.js';
 
-const modules = import.meta.glob<{ default: ClientPlugin }>('../../../plugins/*/client.tsx');
+// Built-ins only declare registrations here. React.lazy keeps each workspace and its styles off the startup path.
+const modules = import.meta.glob<{ default: ClientPlugin }>('../../../plugins/*/client.tsx', { eager: true });
 const host = new ClientHost(async (plugin) => {
   const entry = plugin.client!.entry;
   if (entry.startsWith('builtin:')) {
-    const load = modules[`../../../plugins/${entry.slice(8)}/client.tsx`];
-    if (!load) throw new Error('内置客户端入口不存在');
-    return (await load()).default;
+    const module = modules[`../../../plugins/${entry.slice(8)}/client.tsx`];
+    if (!module) throw new Error('内置客户端入口不存在');
+    return module.default;
   }
   if (!entry.startsWith('/api/plugin-assets/')) throw new Error('客户端插件入口不受信任');
   return ((await import(/* @vite-ignore */ entry)) as { default: ClientPlugin }).default;
@@ -58,6 +59,14 @@ function Shell() {
     const invalidator = createQueryEventInvalidator(host.queries);
     let syncing = false;
     let syncPending = false;
+    let greeted = false;
+    let retry = 1000;
+    let streamRevision = 0;
+    let snapshotRevision: number | undefined;
+    const schedule = (delay: number) => {
+      clearTimeout(refresh);
+      refresh = setTimeout(() => void sync(), delay);
+    };
     const sync = async () => {
       if (abort.signal.aborted) return;
       if (syncing) {
@@ -67,19 +76,26 @@ function Shell() {
       syncPending = false;
       syncing = true;
       try {
-        const snapshot = await host.api.request<{ plugins: PluginDto[] }>('/api/plugins', {
+        const snapshot = await host.api.request<{ revision: number; plugins: PluginDto[] }>('/api/plugins', {
           signal: abort.signal,
         });
         abort.signal.throwIfAborted();
+        snapshotRevision = snapshot.revision;
         await host.sync(snapshot.plugins);
         if (abort.signal.aborted) return;
-        setReady(true);
-        setConnection('已连接');
+        retry = 1000;
+        // The initial route may be a split bundle. Keep the shell interactive while it resolves.
+        startTransition(() => setReady(true));
         setError('');
+        if (snapshotRevision < streamRevision) {
+          streamRevision = 0;
+          syncPending = true;
+        }
       } catch (error) {
         if (!abort.signal.aborted) {
           setError(error instanceof Error ? error.message : String(error));
-          setConnection('连接中断');
+          schedule(retry);
+          retry = Math.min(retry * 2, 15000);
         }
       } finally {
         syncing = false;
@@ -90,16 +106,33 @@ function Shell() {
         }
       }
     };
+    setConnection('连接中');
     void sync();
-    void host.api.events((type, payload) => {
-      if (type === 'plugins.changed' || type === 'hello') {
-        clearTimeout(refresh);
-        refresh = setTimeout(() => {
-          void sync();
-        }, 50);
-      }
-      invalidator.event(type, payload);
-    }, abort.signal);
+    void host.api.events(
+      (type, payload) => {
+        if (type === 'hello') {
+          setConnection('已连接');
+          streamRevision = Number((payload as { revision?: number } | undefined)?.revision) || 0;
+          // On startup the snapshot is already in flight. Only reconcile a real revision gap.
+          if (!greeted) {
+            greeted = true;
+            if (!syncing && snapshotRevision !== undefined && snapshotRevision < streamRevision) schedule(50);
+            return;
+          }
+        }
+        if (type === 'plugins.changed' || type === 'hello') schedule(50);
+        invalidator.event(type, payload);
+      },
+      abort.signal,
+      {
+        compact: true,
+        onDisconnect: () => {
+          // Include changes missed during an unsuccessful first connection.
+          greeted = true;
+          setConnection('正在重连');
+        },
+      },
+    );
     return () => {
       abort.abort();
       clearTimeout(refresh);
@@ -156,38 +189,38 @@ function Shell() {
           </div>
         ))}
         <div className="page">
-          {!ready ? (
-            <div role="status">
-              {error ? '页面初始化失败，请重试连接' : '正在初始化页面插件…'}
-              <Action onClick={() => setRestart((v) => v + 1)}>重试加载</Action>
-            </div>
-          ) : (
-            <Routes>
-              {pages.map(({ owner, value }) => (
-                <Route
-                  key={`${owner}/${value.id}`}
-                  path={value.path}
-                  element={
-                    <PluginBoundary name={owner}>
-                      <Suspense fallback={<div>加载页面…</div>}>
+          <Suspense fallback={<div aria-live="polite">加载页面…</div>}>
+            {!ready ? (
+              <div aria-live="polite">
+                {error ? '页面初始化失败，请重试连接' : '正在初始化页面插件…'}
+                <Action onClick={() => setRestart((v) => v + 1)}>重试加载</Action>
+              </div>
+            ) : (
+              <Routes>
+                {pages.map(({ owner, value }) => (
+                  <Route
+                    key={`${owner}/${value.id}`}
+                    path={value.path}
+                    element={
+                      <PluginBoundary name={owner}>
                         <value.component />
-                      </Suspense>
-                    </PluginBoundary>
+                      </PluginBoundary>
+                    }
+                  />
+                ))}
+                <Route
+                  path="*"
+                  element={
+                    pages[0] ? (
+                      <Navigate to={pages[0].value.path} replace />
+                    ) : (
+                      <div className="empty">等待页面插件就绪…</div>
+                    )
                   }
                 />
-              ))}
-              <Route
-                path="*"
-                element={
-                  pages[0] ? (
-                    <Navigate to={pages[0].value.path} replace />
-                  ) : (
-                    <div className="empty">等待页面插件就绪…</div>
-                  )
-                }
-              />
-            </Routes>
-          )}
+              </Routes>
+            )}
+          </Suspense>
         </div>
       </main>
     </div>

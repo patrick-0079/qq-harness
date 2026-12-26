@@ -23,13 +23,24 @@ import {
 export function management(ctx: PluginContext, api: Hono) {
   const config = ctx.use(configService),
     storage = ctx.use(storageService);
-  const names = chatNames(storage, () => {
-    try {
-      return ctx.use(adapterService);
-    } catch {
-      return undefined;
-    }
-  });
+  const names = chatNames(
+    storage,
+    () => {
+      try {
+        return ctx.use(adapterService);
+      } catch {
+        return undefined;
+      }
+    },
+    ctx.signal,
+    () => ctx.host.publish('chat-names.changed', {}),
+  );
+  const nameOf = (chatKey: string) =>
+    names.get(chatKey) ||
+    (chatKey.startsWith('private:')
+      ? storage.recent(chatKey, 1, 0, chatKey.split(':')[1])[0]?.senderName || ''
+      : '');
+  const fallback = (chatKey: string) => (chatKey.startsWith('private:') ? '未命名私聊' : '未命名群聊');
   api.get('/api/chats/contacts', async (c) => {
     await names.refresh();
     return c.json({
@@ -37,27 +48,32 @@ export function management(ctx: PluginContext, api: Hono) {
       items: names.list().sort((a, b) => compareChatNames(a.name, b.name)),
     });
   });
-  const scope = (key: string) =>
-    key === 'default'
-      ? directory()
-          .filter((c) => !c.configured)
-          .map((c) => c.chatKey)
-      : [chatKeySchema.parse(key)];
+  const directoryKeys = (cfg: ReturnType<typeof config.get>, stored: Iterable<string>) => [
+    ...new Set([
+      ...stored,
+      ...cfg.admissions,
+      ...Object.keys(cfg.profiles),
+      ...Object.keys(cfg.chatMeta),
+      ...cfg.deniedChats,
+    ]),
+  ];
+  const scope = (key: string) => {
+    if (key !== 'default') return [chatKeySchema.parse(key)];
+    // Message filters need only membership. Avoid full message counts, contacts and rate limits per row.
+    const cfg = config.get();
+    const keys = storage.chatKeys?.() ?? storage.chats().map((row) => row.chatKey);
+    return directoryKeys(cfg, keys).filter((chatKey) => !cfg.profiles[chatKey]);
+  };
   const directory = (): ChatDirectoryEntry[] => {
     const cfg = config.get(),
-      existing = new Map(storage.chats().map((c) => [c.chatKey, c]));
-    return [
-      ...new Set([
-        ...existing.keys(),
-        ...cfg.admissions,
-        ...Object.keys(cfg.profiles),
-        ...Object.keys(cfg.chatMeta),
-        ...cfg.deniedChats,
-      ]),
-    ]
+      existing = new Map(storage.chats().map((c) => [c.chatKey, c])),
+      admissions = new Set(cfg.admissions),
+      denied = new Set(cfg.deniedChats);
+    return directoryKeys(cfg, existing.keys())
       .map((chatKey) => {
         const row = existing.get(chatKey),
-          meta = cfg.chatMeta[chatKey];
+          meta = cfg.chatMeta[chatKey],
+          name = nameOf(chatKey);
         let rateLimit: ChatDirectoryEntry['rateLimit'] = null;
         try {
           rateLimit = ctx.use(conversationService).rateLimitSnapshot?.(chatKey) ?? null;
@@ -67,23 +83,14 @@ export function management(ctx: PluginContext, api: Hono) {
         return {
           chatKey,
           alias: meta?.alias ?? '',
-          name:
-            names.get(chatKey) ||
-            (chatKey.startsWith('private:')
-              ? storage.recent(chatKey, 1, 0, chatKey.split(':')[1])[0]?.senderName || ''
-              : ''),
-          displayName:
-            meta?.alias ||
-            names.get(chatKey) ||
-            (chatKey.startsWith('private:')
-              ? storage.recent(chatKey, 1, 0, chatKey.split(':')[1])[0]?.senderName || '未命名私聊'
-              : '未命名群聊'),
+          name,
+          displayName: meta?.alias || name || fallback(chatKey),
           pinnedAt: meta?.pinnedAt ?? 0,
           configured: !!cfg.profiles[chatKey],
-          admitted: cfg.admissions.includes(chatKey),
+          admitted: admissions.has(chatKey),
           allowed: ctx.use(accessService).allowed(chatKey),
-          denied: cfg.deniedChats.includes(chatKey),
-          online: config.effective(chatKey).online,
+          denied: denied.has(chatKey),
+          online: (cfg.profiles[chatKey] ?? cfg.defaults).online,
           messages: row?.messages ?? 0,
           unread: row?.unread ?? 0,
           lastText: row?.lastText ?? '',
@@ -360,14 +367,17 @@ export function management(ctx: PluginContext, api: Hono) {
         totals.triggered === null || !totals.received ? null : totals.triggered / totals.received,
     });
   });
-  api.get('/api/chats/:chatKey/export', (c) =>
-    c.json({
+  api.get('/api/chats/:chatKey/export', (c) => {
+    const key = c.req.param('chatKey');
+    const keys = scope(key);
+    const allowed = new Set(keys);
+    return c.json({
       version: 1,
-      scope: c.req.param('chatKey'),
-      messages: scope(c.req.param('chatKey')).flatMap((key) => storage.messages(key)),
-      archives: storage.archives().filter((a) => scope(c.req.param('chatKey')).includes(a.chatKey)),
-    }),
-  );
+      scope: key,
+      messages: keys.flatMap((key) => storage.messages(key)),
+      archives: storage.archives().filter((a) => allowed.has(a.chatKey)),
+    });
+  });
   api.get('/api/catalogs', (c) => {
     const p = config.public();
     return c.json({
@@ -433,5 +443,11 @@ export function management(ctx: PluginContext, api: Hono) {
     scope,
     paginate,
     refreshNames: names.refresh,
+    displayNames(keys: string[]) {
+      const meta = config.section?.('chatMeta') ?? config.get().chatMeta;
+      return new Map(
+        [...new Set(keys)].map((key) => [key, meta[key]?.alias || nameOf(key) || fallback(key)]),
+      );
+    },
   };
 }

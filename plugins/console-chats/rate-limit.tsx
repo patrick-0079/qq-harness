@@ -4,24 +4,26 @@ import './rate-limit.css';
 
 /** One monotonic clock is shared by the whole directory. The browser's wall
  * clock may differ from the server, so elapsed time starts at receipt. */
-export function useSnapshotAge(updatedAt: number) {
+export function useSnapshotAge(updatedAt: number, countdown = true) {
   const receivedAt = useMemo(() => performance.now(), [updatedAt]);
   const [now, setNow] = useState(() => performance.now());
   useEffect(() => {
-    let timer: ReturnType<typeof setInterval> | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const visibility = () => {
-      clearInterval(timer);
-      if (document.hidden) return;
-      setNow(performance.now());
-      timer = setInterval(() => setNow(performance.now()), 1000);
+      clearTimeout(timer);
+      if (document.hidden || !updatedAt) return;
+      const current = performance.now();
+      const untilStale = 15000 - (current - receivedAt);
+      if (countdown || untilStale <= 0) setNow(current);
+      if (untilStale > 0) timer = setTimeout(visibility, countdown ? Math.min(1000, untilStale) : untilStale);
     };
     visibility();
     document.addEventListener('visibilitychange', visibility);
     return () => {
-      clearInterval(timer);
+      clearTimeout(timer);
       document.removeEventListener('visibilitychange', visibility);
     };
-  }, [receivedAt]);
+  }, [receivedAt, countdown, updatedAt]);
   return Math.max(0, now - receivedAt);
 }
 

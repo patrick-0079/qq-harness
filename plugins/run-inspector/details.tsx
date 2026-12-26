@@ -10,6 +10,7 @@ import {
   type RunTraceEvent,
   type ContentPart,
   type Archive,
+  type ArchiveSummary,
   isTraceAttachment,
   type TraceAttachment,
 } from '@qq-harness/contracts';
@@ -37,30 +38,62 @@ const labels: Record<string, string> = {
   note: '说明',
 };
 function Attachment({ value }: { value: TraceAttachment }) {
-  const host = useHost(), [open, setOpen] = useState(false), [notice, setNotice] = useState('');
+  const host = useHost(),
+    [open, setOpen] = useState(false),
+    [notice, setNotice] = useState('');
   const image = /^image\/(?:png|jpeg|gif|webp)$/.test(value.mime);
   const preview = useQuery({
     queryKey: ['run-inspector', 'attachment', value.url, image ? 'image' : 'text'],
-    queryFn: async ({ signal }) => (await host.api.blob(value.url, {
-      signal, ...(image ? {} : { headers: { Range: 'bytes=0-65535' } }),
-    })).text(),
+    queryFn: async ({ signal }) =>
+      (
+        await host.api.blob(value.url, {
+          signal,
+          ...(image ? {} : { headers: { Range: 'bytes=0-65535' } }),
+        })
+      ).text(),
     enabled: open,
   });
-  return <div className="trace-attachment">
-    <p>{value.mime} · {(value.bytes / 1024).toFixed(1)} KiB · 已去重保存</p>
-    <div className="row">
-      <Action onClick={() => setOpen(!open)}>{open ? '收起附件' : image ? '查看图片' : '预览原文'}</Action>
-      <Action onClick={() => void host.api.blob(value.url).then(blob => {
-        const url = URL.createObjectURL(blob), a = document.createElement('a');
-        a.href = url; a.download = value.digest + '.txt'; a.click(); URL.revokeObjectURL(url);
-      }).catch(() => setNotice('附件下载失败'))}>下载原始数据</Action>
+  return (
+    <div className="trace-attachment">
+      <p>
+        {value.mime} · {(value.bytes / 1024).toFixed(1)} KiB · 已去重保存
+      </p>
+      <div className="row">
+        <Action onClick={() => setOpen(!open)}>{open ? '收起附件' : image ? '查看图片' : '预览原文'}</Action>
+        <Action
+          onClick={() =>
+            void host.api
+              .blob(value.url)
+              .then((blob) => {
+                const url = URL.createObjectURL(blob),
+                  a = document.createElement('a');
+                a.href = url;
+                a.download = value.digest + '.txt';
+                a.click();
+                URL.revokeObjectURL(url);
+              })
+              .catch(() => setNotice('附件下载失败'))
+          }
+        >
+          下载原始数据
+        </Action>
+      </div>
+      {notice && <span>{notice}</span>}
+      {open &&
+        (preview.error ? (
+          <p>附件读取失败</p>
+        ) : !preview.data ? (
+          <p>正在读取附件…</p>
+        ) : image && /^data:image\/(?:png|jpeg|gif|webp);base64,/.test(preview.data) ? (
+          <img className="detail-media" src={preview.data} alt="本轮模型图片输入" />
+        ) : (
+          <pre className="detail-text">
+            {preview.data}
+            {value.bytes > 65536 ? '\n（预览前 64 KiB，完整内容可下载）' : ''}
+          </pre>
+        ))}
     </div>
-    {notice && <span>{notice}</span>}
-    {open && (preview.error ? <p>附件读取失败</p> : !preview.data ? <p>正在读取附件…</p> :
-      image && /^data:image\/(?:png|jpeg|gif|webp);base64,/.test(preview.data)
-        ? <img className="detail-media" src={preview.data} alt="本轮模型图片输入" />
-        : <pre className="detail-text">{preview.data}{value.bytes > 65536 ? '\n（预览前 64 KiB，完整内容可下载）' : ''}</pre>)}
-  </div>;
+  );
 }
 
 function Value({ value, depth = 0 }: { value: unknown; depth?: number }) {
@@ -92,7 +125,8 @@ function Value({ value, depth = 0 }: { value: unknown; depth?: number }) {
   const item = object(value);
   if (isTraceAttachment(item)) return <Attachment value={item} />;
   if (item.type === 'image_url') {
-    if (isTraceAttachment(object(item.image_url).url)) return <Attachment value={object(item.image_url).url as TraceAttachment} />;
+    if (isTraceAttachment(object(item.image_url).url))
+      return <Attachment value={object(item.image_url).url as TraceAttachment} />;
     const url = String(object(item.image_url).url ?? '');
     return /^data:image\/(?:png|jpeg|gif|webp);base64,/.test(url) ? (
       <img className="detail-media" src={url} alt="本轮模型图片输入" />
@@ -192,7 +226,7 @@ export function RunDetails({
 }: {
   id: string;
   close: () => void;
-  fallback?: Archive;
+  fallback?: ArchiveSummary;
   embedded?: boolean;
 }) {
   const host = useHost(),
@@ -201,9 +235,19 @@ export function RunDetails({
     [exporting, setExporting] = useState(false);
   const { data, error } = useQuery({
     queryKey: ['run-inspector', 'detail', id],
+    meta: { events: [] },
+    retry: false,
     queryFn: ({ signal }) =>
       host.api.request<RunDetail>(`/api/run-details/${encodeURIComponent(id)}`, { signal }),
     refetchInterval: (q) => (q.state.data?.status === 'running' ? 1000 : false),
+  });
+  // Legacy traces are needed only when the separate rich detail has expired.
+  const history = useQuery({
+    queryKey: ['run-inspector', 'legacy-trace', id],
+    enabled: !!error && !!fallback,
+    meta: { events: [] },
+    queryFn: ({ signal }) =>
+      host.api.request<Archive['trace']>('/api/archives/' + encodeURIComponent(id) + '/trace', { signal }),
   });
   const events = data?.events ?? [],
     selected =
@@ -268,18 +312,21 @@ export function RunDetails({
           disabled={!data || exporting}
           onClick={() => {
             setExporting(true);
-            void hydrateTraceAttachments(data, async url => (await host.api.blob(url)).text()).then(full => {
-            const url = URL.createObjectURL(
-              new Blob([JSON.stringify(full, null, 2)], {
-                type: 'application/json',
-              }),
-            );
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = `run-${id}.json`;
-            a.click();
-            URL.revokeObjectURL(url);
-            }).catch(() => setNotice('导出失败，请重试')).finally(() => setExporting(false));
+            void hydrateTraceAttachments(data, async (url) => (await host.api.blob(url)).text())
+              .then((full) => {
+                const url = URL.createObjectURL(
+                  new Blob([JSON.stringify(full, null, 2)], {
+                    type: 'application/json',
+                  }),
+                );
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `run-${id}.json`;
+                a.click();
+                URL.revokeObjectURL(url);
+              })
+              .catch(() => setNotice('导出失败，请重试'))
+              .finally(() => setExporting(false));
           }}
         >
           导出
@@ -294,7 +341,9 @@ export function RunDetails({
             <>
               <h3>历史摘要 · {runStatusLabel(fallback.status)}</h3>
               <p>{fallback.reason}</p>
-              {fallback.trace.map((event, i) => (
+              {history.isPending && <span role="status">正在读取历史追踪…</span>}
+              {history.error && <p role="alert">{history.error.message}</p>}
+              {history.data?.map((event, i) => (
                 <details className="timeline-step" key={i}>
                   <summary>{event.type}</summary>
                   <Value value={event.text} />

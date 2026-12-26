@@ -142,7 +142,10 @@ export const chatSettingsSchema = z.preprocess(
         providerId: z.string().default(''),
         model: z.string().default(''),
         fallbackMode: z.enum(['inherit', 'override']).default('inherit'),
-        fallbacks: z.array(z.object({ providerId: z.string(), model: z.string().min(1) })).max(10).default([]),
+        fallbacks: z
+          .array(z.object({ providerId: z.string(), model: z.string().min(1) }))
+          .max(10)
+          .default([]),
       })
       .default({ useChatModel: true, providerId: '', model: '', fallbackMode: 'inherit', fallbacks: [] }),
     replyPolicy: replyPolicySchema.default(() => replyPolicySchema.parse({})),
@@ -243,7 +246,10 @@ export const configSchema = z.object({
     })),
 });
 export type HarnessConfig = z.infer<typeof configSchema>;
-export interface PublicConfig extends Omit<HarnessConfig, 'model' | 'onebot' | 'providers' | 'imageGeneration'> {
+export interface PublicConfig extends Omit<
+  HarnessConfig,
+  'model' | 'onebot' | 'providers' | 'imageGeneration'
+> {
   imageGeneration: PublicImageGenerationSettings;
   providers: PublicProvider[];
   model: Omit<HarnessConfig['model'], 'apiKey'> & { hasApiKey: boolean };
@@ -307,6 +313,19 @@ export interface RunDto {
   startedAt?: number;
   endedAt?: number;
   error?: string;
+}
+export type ArchiveSummary = Pick<
+  Archive,
+  'id' | 'chatKey' | 'startedAt' | 'endedAt' | 'sent' | 'mode' | 'reason' | 'status'
+> & {
+  usage: Pick<Archive['usage'], 'input' | 'output'>;
+};
+export interface OverviewDto {
+  activePlugins: number;
+  running: number;
+  adapter: StatusDto['adapter'];
+  archived: number;
+  recent: Array<Pick<Archive, 'id' | 'chatKey' | 'startedAt' | 'status' | 'sent'> & { displayName: string }>;
 }
 export interface StatusDto {
   paused: boolean;

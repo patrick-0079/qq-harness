@@ -1,3 +1,4 @@
+import './style.css';
 import { Action, RecoverySettings } from '@qq-harness/client-sdk';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -36,7 +37,8 @@ export function QqPortablePage() {
   });
   const connection = useQuery({
     queryKey: ['qq-portable', 'connection'],
-    queryFn: ({ signal }) => host.api.request<StatusDto>('/api/status', { signal }),
+    queryFn: ({ signal }) => host.api.request<StatusDto>('/api/status?view=summary', { signal }),
+    meta: { events: ['adapter.changed'] },
     refetchInterval: 5000,
   });
   useEffect(() => {
@@ -98,8 +100,24 @@ export function QqPortablePage() {
         </article>
         <article>
           <span>消息连接</span>
-          <strong>{connected ? '已连接' : '等待连接'}</strong>
-          <small>{connected ? 'OneBot 通道已就绪' : 'SnowLuma 就绪并登录后连接'}</small>
+          <strong>
+            {connection.error
+              ? '待确认'
+              : connection.isPending
+                ? '检查中'
+                : connected
+                  ? '已连接'
+                  : '等待连接'}
+          </strong>
+          <small>
+            {connection.error
+              ? '状态查询失败，正在重试'
+              : connection.isPending
+                ? '正在查询 OneBot 状态'
+                : connected
+                  ? 'OneBot 通道已就绪'
+                  : 'SnowLuma 就绪并登录后连接'}
+          </small>
         </article>
       </div>
       {failure && (
@@ -253,8 +271,14 @@ export function QqPortablePage() {
           </div>
           <div className="qq-directory-footer">
             <p>使用不同的绝对目录，避免与日常 QQ 共用数据。</p>
-            <RecoverySettings value={draft} status={current?.recovery}
-              onChange={patch => { setDraft({ ...draft, ...patch }); setDirty(true); }} />
+            <RecoverySettings
+              value={draft}
+              status={current?.recovery}
+              onChange={(patch) => {
+                setDraft({ ...draft, ...patch });
+                setDirty(true);
+              }}
+            />
             <Action disabled={busy || !dirty}>保存便携 QQ 设置</Action>
           </div>
         </form>

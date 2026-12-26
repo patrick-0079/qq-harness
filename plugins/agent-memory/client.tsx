@@ -1,5 +1,7 @@
+import { lazy } from 'react';
 import { defineClientPlugin } from '@qq-harness/client-sdk';
-import { MemoryWorkspace } from './workspace.js';
+const MemoryWorkspace = lazy(() => import('./workspace.js').then((m) => ({ default: m.MemoryWorkspace })));
+
 export default defineClientPlugin({
   id: 'agent-memory',
   requires: ['console-chats'],
