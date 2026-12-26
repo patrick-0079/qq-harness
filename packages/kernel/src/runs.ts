@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Disposer, ModeDefinition, RunContext, RunRecord, RunRequest } from '@qq-harness/plugin-sdk';
+import { RunQueue } from './run-queue.js';
 
 interface Mode {
   owner: string;
@@ -10,18 +11,19 @@ interface Job {
   record: RunRecord;
   request: RunRequest;
   mode: Mode;
+  lane: ModeDefinition['lane'];
   controller: AbortController;
-  resolve: (record: RunRecord) => void;
-  promise: Promise<RunRecord>;
+  resolve: () => void;
+  promise: Promise<void>;
   timer?: ReturnType<typeof setTimeout>;
-  operation?: boolean;
+  operation: boolean;
 }
 export class Runs {
   private modes = new Map<string, Mode>();
   private jobs = new Map<string, Job>();
-  private queue: Job[] = [];
-  private active = new Set<string>();
-  private partitions = new Set<string>();
+  private records = new Map<string, RunRecord>();
+  private queue = new RunQueue<Job>();
+  private stopping = false;
   private operationParents = new Set<string>();
   private queueLimit = 200;
   private guards = new Set<(owner: string, mode: string) => void>();
@@ -65,39 +67,45 @@ export class Runs {
       for (const job of this.jobs.values()) if (job.mode === entry) this.cancel(job.record.id);
     };
   }
-  submit<T>(request: RunRequest<T>): RunRecord {
-    const mode = this.modes.get(request.mode);
-    if (!mode?.active()) throw new Error(`运行模式未就绪：${request.mode}`);
-    this.admit(mode);
-    if (
-      this.queue.filter((j) => j.mode.definition.lane === mode.definition.lane).length >=
-      (mode.definition.lane ? 20 : this.queueLimit)
-    )
-      throw new Error('运行队列已满');
-    const input = mode.definition.input.parse(request.input);
-    const partitionKey = mode.definition.partitionKey?.(input) ?? request.partitionKey;
+  private track(mode: Mode, request: RunRequest, partitionKey: string, parentId?: string): Job {
     const record: RunRecord = {
       id: randomUUID(),
+      ...(parentId ? { parentId } : {}),
       owner: mode.owner,
       mode: request.mode,
       partitionKey,
       status: 'queued',
       createdAt: Date.now(),
     };
-    let resolve!: (record: RunRecord) => void;
-    const promise = new Promise<RunRecord>((done) => {
+    let resolve!: () => void;
+    const promise = new Promise<void>((done) => {
       resolve = done;
     });
     const job: Job = {
       record,
-      request: { ...request, input },
+      request,
       mode,
+      lane: mode.definition.lane,
       controller: new AbortController(),
       promise,
       resolve,
+      operation: parentId !== undefined,
     };
     this.jobs.set(record.id, job);
-    this.queue.push(job);
+    this.records.set(record.id, record);
+    return job;
+  }
+  submit<T>(request: RunRequest<T>): RunRecord {
+    if (this.stopping) throw new Error('运行时关闭');
+    const mode = this.modes.get(request.mode);
+    if (!mode?.active()) throw new Error(`运行模式未就绪：${request.mode}`);
+    this.admit(mode);
+    this.queue.assertSpace(mode.definition.lane, this.queueLimit);
+    const input = mode.definition.input.parse(request.input);
+    const partitionKey = mode.definition.partitionKey?.(input) ?? request.partitionKey;
+    const job = this.track(mode, { ...request, input }, partitionKey);
+    const { record } = job;
+    this.queue.enqueue(job);
     if (request.maxWaitMs && request.maxWaitMs > 0)
       job.timer = setTimeout(() => this.cancel(record.id, '排队超时'), request.maxWaitMs);
     this.publish('run.changed', structuredClone(record));
@@ -105,19 +113,10 @@ export class Runs {
     return structuredClone(record);
   }
   private pump(): void {
-    while (true) {
-      const activeJobs = [...this.active].map((id) => this.jobs.get(id)!);
-      const index = this.queue.findIndex(
-        (job) =>
-          !this.partitions.has(job.record.partitionKey) &&
-          activeJobs.filter((j) => j.mode.definition.lane === job.mode.definition.lane).length <
-            (job.mode.definition.lane ? 1 : this.concurrency),
-      );
-      if (index < 0) return;
-      const job = this.queue.splice(index, 1)[0]!;
+    while (!this.stopping) {
+      const job = this.queue.take(this.concurrency);
+      if (!job) return;
       if (job.timer) clearTimeout(job.timer);
-      this.active.add(job.record.id);
-      this.partitions.add(job.record.partitionKey);
       void this.execute(job);
     }
   }
@@ -140,34 +139,13 @@ export class Runs {
           ? remaining
           : 0
         : Math.min(request.timeoutMs ?? 120000, remaining);
-    const record: RunRecord = {
-      id: randomUUID(),
-      parentId: parent.id,
-      owner: mode.owner,
-      mode: request.mode,
-      partitionKey,
-      status: 'queued',
-      createdAt: Date.now(),
-    };
-    let resolve!: (r: RunRecord) => void;
-    const promise = new Promise<RunRecord>((r) => {
-      resolve = r;
-    });
-    const job: Job = {
-      record,
-      request: { ...request, input, timeoutMs },
-      mode,
-      controller: new AbortController(),
-      promise,
-      resolve,
-      operation: true,
-    };
+    parent.signal.throwIfAborted();
+    const job = this.track(mode, { ...request, input, timeoutMs }, partitionKey, parent.id);
+    const { record } = job;
     const abort = () => this.cancel(record.id, '父运行已取消');
     this.operationParents.add(parent.id);
-    this.jobs.set(record.id, job);
     parent.signal.addEventListener('abort', abort, { once: true });
     try {
-      parent.signal.throwIfAborted();
       // 操作不占用另一个顶层槽，也不等待父运行持有的会话锁。操作模式必须自行串行化副作用。
       await this.execute(job);
       return structuredClone(record);
@@ -195,17 +173,17 @@ export class Runs {
     };
     if (timeout > 0) job.timer = setTimeout(() => this.cancel(record.id, '运行超时'), timeout);
     this.publish('run.changed', structuredClone(record));
+    let abort!: () => void;
     try {
       const result = await Promise.race([
         Promise.resolve().then(() => {
           run.assertActive();
           return mode.definition.execute(run, request.input);
         }),
-        new Promise<never>((_, reject) =>
-          controller.signal.addEventListener('abort', () => reject(controller.signal.reason), {
-            once: true,
-          }),
-        ),
+        new Promise<never>((_, reject) => {
+          abort = () => reject(controller.signal.reason);
+          controller.signal.addEventListener('abort', abort, { once: true });
+        }),
       ]);
       run.assertActive();
       record.result = structuredClone(result);
@@ -214,35 +192,31 @@ export class Runs {
       record.status = controller.signal.aborted ? 'cancelled' : 'failed';
       record.error = error instanceof Error ? error.message : String(error);
     } finally {
+      controller.signal.removeEventListener('abort', abort);
       if (job.timer) clearTimeout(job.timer);
       record.endedAt = Date.now();
-      if (!job.operation) {
-        this.active.delete(record.id);
-        this.partitions.delete(record.partitionKey);
-      }
+      if (!job.operation) this.queue.release(job);
       this.finish(job);
       this.pump();
     }
   }
   private finish(job: Job): void {
-    const copy = structuredClone(job.record);
-    job.resolve(copy);
-    this.publish('run.changed', copy);
-    // 持久化由插件订阅；内核只保留有限的诊断历史。
-    if (this.jobs.size > 500) {
-      for (const [id, item] of this.jobs) {
-        if (item.record.endedAt) this.jobs.delete(id);
-        if (this.jobs.size <= 500) break;
+    // History must not retain request payloads, abort listeners or unloaded plugin instances.
+    this.jobs.delete(job.record.id);
+    job.resolve();
+    this.publish('run.changed', structuredClone(job.record));
+    if (this.records.size > 500) {
+      for (const [id, record] of this.records) {
+        if (record.endedAt !== undefined) this.records.delete(id);
+        if (this.records.size <= 500) break;
       }
     }
   }
   cancel(id: string, reason = '运行已取消'): boolean {
     const job = this.jobs.get(id);
-    if (!job || job.record.endedAt) return false;
+    if (!job) return false;
     job.controller.abort(new Error(reason));
-    const index = this.queue.indexOf(job);
-    if (index >= 0) {
-      this.queue.splice(index, 1);
+    if (job.record.status === 'queued' && this.queue.remove(job)) {
       if (job.timer) clearTimeout(job.timer);
       job.record.status = 'cancelled';
       job.record.error = reason;
@@ -253,14 +227,17 @@ export class Runs {
     return true;
   }
   list(): RunRecord[] {
-    return [...this.jobs.values()].map((job) => structuredClone(job.record)).reverse();
+    return [...this.records.values()].map((record) => structuredClone(record)).reverse();
   }
   async wait(id: string): Promise<RunRecord> {
+    const record = this.records.get(id);
+    if (!record) throw new Error('运行不存在');
     const job = this.jobs.get(id);
-    if (!job) throw new Error('运行不存在');
-    return job.promise;
+    if (job) await job.promise;
+    return structuredClone(record);
   }
   async stop(): Promise<void> {
+    this.stopping = true;
     for (const id of this.jobs.keys()) this.cancel(id, '运行时关闭');
     await Promise.all([...this.jobs.values()].map((job) => job.promise));
   }
